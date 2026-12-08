@@ -1,0 +1,12 @@
+Setting up larsoft UPS area... /cvmfs/larsoft.opensciencegrid.org
+Setting up DUNE UPS area... /cvmfs/dune.opensciencegrid.org/products/dune/
+WARNING: You are using pip version 21.2.4; however, version 26.0.1 is available.
+You should consider upgrading via the '/exp/dune/app/users/lorenzog/ndfd-pairs/ndfd_depos/nd-sim-tools/inputs/.venv_3.9.2_ndfd_pairs/bin/python -m pip install --upgrade pip' command.
+WARNING: You are using pip version 21.2.4; however, version 26.0.1 is available.
+You should consider upgrading via the '/exp/dune/app/users/lorenzog/ndfd-pairs/ndfd_depos/nd-sim-tools/inputs/.venv_3.9.2_ndfd_pairs/bin/python -m pip install --upgrade pip' command.
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/exp/dune/app/users/lorenzog/ndfd-pairs/ndfd_depos/nd-sim-tools/inputs/.venv_3.9.2_ndfd_pairs/lib/python3.9/site-packages/torch/__init__.py", line 405, in <module>
+    from torch._C import *  # noqa: F403
+ImportError: /exp/dune/app/users/lorenzog/ndfd-pairs/ndfd_depos/nd-sim-tools/inputs/.venv_3.9.2_ndfd_pairs/lib/python3.9/site-packages/torch/lib/libshm.so: undefined symbol: _ZNK2at22RefcountedMapAllocator4dataEv
+937M	.venv_3.9.2_ndfd_pairs
