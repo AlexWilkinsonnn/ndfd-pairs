@@ -1,7 +1,7 @@
 [submodule "ndfd_depos/nd-sim-tools"]
 	path = ndfd_depos/nd-sim-tools
   url = git@github.com:AlexWilkinsonnn/nd-sim-tools.git
-  branch = ndfd_pairs
+  branch = lepton_swap
 [submodule "fd_detsim_reco/duneextrapolation"]
 	path = fd_detsim_reco/duneextrapolation
   url = git@github.com:AlexWilkinsonnn/duneextrapolation.git

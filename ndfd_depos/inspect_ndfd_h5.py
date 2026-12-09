@@ -8,7 +8,15 @@ Usage:
   python inspect_ndfd_h5.py FILE.h5 --event 3               # detail of one eventID
   python inspect_ndfd_h5.py FILE.h5 --event 3 --plot ev3.png  # + ND/FD deposit display (needs matplotlib)
 
-Needs only numpy + h5py (e.g. the stage-1 venv .venv_3.9.2_ndfd_pairs).
+Every run also saves energy distributions over ALL given files (default ndfd_dists.png,
+change with --dists OUT.png, skip with --no-dists):
+  - total deposited energy per event: ND (segments), FD (fd_deps), FD trimmed (fd_deps_trim)
+  - hadronic deposited energy per event: nd_ehad, fd_ehad, fd_ehad_trim (+ true hadronic energy)
+  - FD/ND ratio of hadronic deposited energy, and energy fraction removed by the FD trim
+  - true and ND-reco neutrino energy
+Note: the files have no trimmed ND quantities, only FD ones.
+
+Needs numpy + h5py; matplotlib for plots (all in the stage-1 venv, see bash/setup_ndfd.sh).
 """
 import argparse
 import sys
@@ -136,13 +144,120 @@ def event_detail(f, ev, plot=None):
         print(f"\nSaved event display to {plot}")
 
 
+def collect_dists(f, acc):
+    """Append per-event energies [GeV] from one file to acc (dict of lists)."""
+    def sum_per_event(name):
+        if name not in f or not f[name].shape[0]:
+            return None
+        d = f[name][()]
+        ids, inv = np.unique(d["eventID"], return_inverse=True)
+        return dict(zip(ids, np.bincount(inv, weights=d["dE"]) / 1e3))  # MeV -> GeV
+    deps = {k: sum_per_event(k) for k in ("segments", "fd_deps", "fd_deps_trim")}
+    ids = np.unique(f["vertices"]["eventID"]) if "vertices" in f else []
+    for k, v in deps.items():
+        if v is not None:
+            acc.setdefault("dep_" + k, []).extend(v.get(i, 0.0) for i in ids)
+    for name, col in (("nd_ehad", "nd_true_had_edep"), ("fd_ehad", "fd_true_had_edep"),
+                      ("fd_ehad_trim", "fd_true_had_edep")):
+        if name in f and f[name].shape[0]:
+            e = np.sort(f[name][()], order="eventID")
+            acc.setdefault("had_" + name, []).extend(e[col])
+            if name == "nd_ehad":
+                acc.setdefault("hadTrue", []).extend(e["hadTrue"])
+    if "nd_paramreco" in f and f["nd_paramreco"].shape[0]:
+        pr = f["nd_paramreco"][()]
+        acc.setdefault("Ev", []).extend(pr["Ev"])
+        acc.setdefault("Ev_reco", []).extend(pr["Ev_reco"])
+
+
+def plot_dists(acc, out, nfiles):
+    try:
+        import matplotlib
+    except ImportError:
+        print("\nDistributions need matplotlib (use the venv from bash/setup_ndfd.sh); skipped")
+        return
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    a = {k: np.asarray(v, dtype=float) for k, v in acc.items()}
+    nev = max((len(v) for v in a.values()), default=0)
+    if not nev:
+        print("\nNo events: no distributions plotted")
+        return
+    fig, ax = plt.subplots(2, 3, figsize=(16, 9))
+
+    def hists(axis, items, title, xlabel, logy=False):
+        present = [(a[k], lab) for k, lab in items if k in a and len(a[k])]
+        if not present:
+            axis.set_visible(False)
+            return
+        hi = max(np.percentile(v, 99.5) for v, _ in present) * 1.05 or 1.0
+        bins = np.linspace(0, hi, 40)
+        for v, lab in present:
+            axis.hist(np.clip(v, 0, hi), bins=bins, histtype="step", lw=1.5,
+                      label=f"{lab} (mean {v.mean():.3g})")
+        axis.set_title(title); axis.set_xlabel(xlabel); axis.set_ylabel("events"); axis.legend(fontsize=8)
+        if logy:
+            axis.set_yscale("log")
+
+    hists(ax[0, 0], [("dep_segments", "ND (segments)"), ("dep_fd_deps", "FD (fd_deps)"),
+                     ("dep_fd_deps_trim", "FD trim (fd_deps_trim)")],
+          "Total deposited energy per event", "E_dep [GeV]")
+    hists(ax[0, 1], [("had_nd_ehad", "ND (nd_ehad)"), ("had_fd_ehad", "FD (fd_ehad)"),
+                     ("had_fd_ehad_trim", "FD trim (fd_ehad_trim)"), ("hadTrue", "true hadronic E")],
+          "Hadronic deposited energy per event", "E_had [GeV]")
+
+    axr = ax[0, 2]
+    if "had_nd_ehad" in a and "had_fd_ehad" in a and len(a["had_nd_ehad"]) == len(a["had_fd_ehad"]):
+        nd = a["had_nd_ehad"]; ok = nd > 0
+        bins = np.linspace(0, 2, 41)
+        for k, lab in (("had_fd_ehad", "FD / ND"), ("had_fd_ehad_trim", "FD trim / ND")):
+            if k in a and len(a[k]) == len(nd):
+                axr.hist(np.clip(a[k][ok] / nd[ok], 0, 2), bins=bins, histtype="step", lw=1.5, label=lab)
+        axr.set_title("Hadronic E_dep ratio (FD / ND)"); axr.set_xlabel("ratio"); axr.set_ylabel("events")
+        axr.legend(fontsize=8)
+    else:
+        axr.set_visible(False)
+
+    axt = ax[1, 0]
+    if "dep_fd_deps" in a and "dep_fd_deps_trim" in a:
+        full = a["dep_fd_deps"]; ok = full > 0
+        frac = 1 - a["dep_fd_deps_trim"][ok] / full[ok]
+        axt.hist(frac, bins=np.linspace(0, max(frac.max(), 1e-3) * 1.05, 40), histtype="step", lw=1.5)
+        axt.set_title(f"FD energy removed by trim (mean {frac.mean():.3g})")
+        axt.set_xlabel("1 - E_dep(trim) / E_dep(FD)"); axt.set_ylabel("events"); axt.set_yscale("log")
+    else:
+        axt.set_visible(False)
+
+    hists(ax[1, 1], [("Ev", "true E_nu"), ("Ev_reco", "ND reco E_nu")], "Neutrino energy", "E_nu [GeV]")
+
+    axs = ax[1, 2]
+    if "dep_segments" in a and "dep_fd_deps" in a and len(a["dep_segments"]) == len(a["dep_fd_deps"]):
+        axs.scatter(a["dep_segments"], a["dep_fd_deps"], s=6, label="FD")
+        if "dep_fd_deps_trim" in a:
+            axs.scatter(a["dep_segments"], a["dep_fd_deps_trim"], s=6, label="FD trim")
+        m = max(a["dep_segments"].max(), a["dep_fd_deps"].max())
+        axs.plot([0, m], [0, m], "k--", lw=0.8)
+        axs.set_title("Per-event total E_dep, FD vs ND"); axs.set_xlabel("ND E_dep [GeV]")
+        axs.set_ylabel("FD E_dep [GeV]"); axs.legend(fontsize=8)
+    else:
+        axs.set_visible(False)
+
+    fig.suptitle(f"{nev} events from {nfiles} file(s)")
+    fig.tight_layout()
+    fig.savefig(out, dpi=110)
+    print(f"\nSaved energy distributions to {out}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
     ap.add_argument("--events", action="store_true", help="print one line per event")
     ap.add_argument("--event", type=int, help="print everything for this eventID")
     ap.add_argument("--plot", help="with --event: save ND/FD deposit display to this png")
+    ap.add_argument("--dists", default="ndfd_dists.png", help="energy distributions png (default %(default)s)")
+    ap.add_argument("--no-dists", action="store_true", help="do not plot energy distributions")
     a = ap.parse_args()
+    acc = {}
     for fn in a.files:
         print(f"\n######## {fn}")
         with h5py.File(fn, "r") as f:
@@ -151,6 +266,10 @@ def main():
                 event_table(f)
             if a.event is not None:
                 event_detail(f, a.event, a.plot)
+            if not a.no_dists:
+                collect_dists(f, acc)
+    if not a.no_dists:
+        plot_dists(acc, a.dists, len(a.files))
 
 
 if __name__ == "__main__":

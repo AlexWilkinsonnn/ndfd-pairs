@@ -8,7 +8,7 @@
 # Expect ~0.13 selected pairs per 1e13 POT (1e15 POT/job -> ~130 pairs, ~1-2 h).
 #
 # Usage:
-#   bash submit_stage1.sh [-n NJOBS] [-p POT_PER_JOB] [-f FIRST] [-c CHUNK] [-d]
+#   bash submit_stage1.sh [-n NJOBS] [-p POT_PER_JOB] [-f FIRST] [-c CHUNK] [-m MAILMODE] [-e EMAIL] [-r] [-d]
 #     -n  number of jobs                       (default 3)
 #     -p  POT per job                          (default 1e15)
 #     -f  run-number offset FIRST              (default: auto, first seed after
@@ -18,23 +18,36 @@
 #     -t  tarball                              (default $TARBALL below)
 #     -s  produce script                       (default $PRODUCE below)
 #     -l  expected lifetime                    (default 6h)
+#     -r  rebuild the tarball from $INPUTS before submitting (needed after editing anything in
+#         ND_CAFMaker/, DUNE_ND_GeoEff/, sim_inputs_larbath_selected_ndfd_pairs/ or the venv;
+#         the produce script itself is NOT in the tarball and is sent fresh at every submission)
+#     -m  email notification: never | error | always   (default error)
+#         jobsub mails once PER JOB: with 'always' a 450-job submission sends 450 emails
+#     -e  email address                        (default lgiannes@uni-mainz.de; -e '' -> jobsub's $USER@fnal.gov)
 #     -d  dry run: print the commands, do not submit
 #
 # Before the first submission:
 #   - build the venv + tarball (see README / make_venv.sh), set the output paths in the produce script
 #   - get a token:  htgettoken -a htvaultprod.fnal.gov -i dune
 # Monitor:  jobsub_q -G dune --user $USER      Logs:  jobsub_fetchlog -G dune -J <jobid>
+#
 
 REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
 PRODUCE=$REPO/ndfd_depos/nd-sim-tools/produce_scripts/produce_edep-paramreco_larbath_transrots_tdr.sh
 TARBALL=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/jobdata.tar.gz
-NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false
+INPUTS=$REPO/ndfd_depos/nd-sim-tools/inputs
+TAR_CONTENT="ND_CAFMaker DUNE_ND_GeoEff sim_inputs_larbath_selected_ndfd_pairs .venv_3.9.2_ndfd_pairs"
+NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false; REBUILD=false
+# not called MAIL: login shells set MAIL to the system mailbox path
+MAILMODE=error; EMAIL=lgiannes@uni-mainz.de
 
-while getopts "n:p:f:c:t:s:l:dh" o; do
+
+while getopts "n:p:f:c:t:s:l:m:e:rdh" o; do
   case $o in
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;; d) DRY=true ;;
-    *) sed -n '2,27p' "$0"; exit 0 ;;
+    r) REBUILD=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
+    *) sed -n '2,33p' "$0"; exit 0 ;;
   esac
 done
 
@@ -45,6 +58,33 @@ if [ -z "$JOBSUB_DROPBOX_SERVER_LIST" ] && [ -z "$_SUBMIT_STAGE1_RELOGIN" ]; the
   exec bash -l "$0" "$@"
 fi
 command -v jobsub_submit >/dev/null || { echo "jobsub_submit not found (run on a dunegpvm)"; exit 1; }
+
+if $REBUILD; then
+  echo "Rebuilding tarball $TARBALL from $INPUTS ($TAR_CONTENT)"
+  if $DRY; then
+    echo "  (dry run: not rebuilt)"
+  else
+    mkdir -p "$(dirname "$TARBALL")"
+    # write to a temp file and move, so a failed tar never leaves a truncated tarball
+    tar -C "$INPUTS" -czf "$TARBALL.tmp" $TAR_CONTENT && mv "$TARBALL.tmp" "$TARBALL" \
+      || { rm -f "$TARBALL.tmp"; echo "tar failed"; exit 1; }
+    ls -lh "$TARBALL"
+  fi
+elif [ -f "$TARBALL" ]; then
+  newer=$(cd "$INPUTS" && find $TAR_CONTENT -newer "$TARBALL" -type f 2>/dev/null | head -3)
+  [ -n "$newer" ] && echo "WARNING: files changed since the tarball was made (e.g. $(echo $newer)); use -r to rebuild"
+fi
+
+case $MAILMODE in
+  never)  MAIL_OPTS=(--mail_never) ;;
+  error)  MAIL_OPTS=(--mail_on_error) ;;
+  always) MAIL_OPTS=(--mail_always) ;;
+  *) echo "-m must be never, error or always"; exit 1 ;;
+esac
+if [ -n "$EMAIL" ]; then
+  [[ "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "Bad email address: $EMAIL"; exit 1; }
+  MAIL_OPTS+=(--email-to "$EMAIL")
+fi
 
 for f in "$PRODUCE" "$TARBALL"; do [ -f "$f" ] || { echo "Missing: $f"; exit 1; }; done
 
@@ -64,6 +104,7 @@ clash=$(ls "$H5DIR" 2>/dev/null | sed -n 's/^FHC\.\([0-9]*\)\..*h5$/\1/p' | awk 
 echo "Produce script : $PRODUCE"
 echo "Tarball        : $TARBALL"
 echo "Jobs           : $NJOBS x $NPOT POT, FIRST=$FIRST -> seeds $seed0..$seed1"
+echo "Email          : $MAILMODE -> ${EMAIL:-$USER@fnal.gov}"
 echo "Outputs        :"; echo "$OUTDIRS" | sed 's/^/  /'
 
 if ! $DRY; then
@@ -78,7 +119,7 @@ done_jobs=0
 while [ $done_jobs -lt $NJOBS ]; do
   n=$(( NJOBS - done_jobs < CHUNK ? NJOBS - done_jobs : CHUNK ))
   first=$(( FIRST + done_jobs ))
-  cmd=(jobsub_submit -G dune -N $n --disk=60GB --memory=3000MB --expected-lifetime=$LIFETIME --cpu=1
+  cmd=(jobsub_submit -G dune -N $n "${MAIL_OPTS[@]}" --disk=60GB --memory=3000MB --expected-lifetime=$LIFETIME --cpu=1
        --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC,OFFSITE
        --tar_file_name=dropbox://$TARBALL --use-cvmfs-dropbox
        -l '+SingularityImage="/cvmfs/singularity.opensciencegrid.org/fermilab/fnal-wn-sl7:latest"'
