@@ -152,3 +152,8 @@ while [ $done_jobs -lt $NJOBS ]; do
   fi
   done_jobs=$(( done_jobs + n ))
 done
+
+echo
+$DRY && echo "Dry run: nothing submitted. Outputs would go to:" || echo "Submitted $NJOBS job(s). When they finish, the h5 files will be in:"
+echo "  $H5DIR/FHC.<seed>.ndfd_preco_pairs.h5   (seeds $seed0..$seed1)"
+echo "Monitor: jobsub_q -G dune --user $USER"
