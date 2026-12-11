@@ -65,6 +65,7 @@ def true_kinematics(paramreco):
         "W": paramreco["W"].astype(np.float64),
         "gamma_mu": gamma_mu,
         "mmu_over_gamma": M_MU / gamma_mu,
+        "omegammu_over_gamma": (ev - elep)* M_MU / gamma_mu,
     }
 
 
@@ -77,8 +78,8 @@ PANELS = [
     ("W", r"true $W$ [GeV]", False),
     ("gamma_mu", r"true $\gamma_\mu = E_\mu / m_\mu$", True),
     ("mmu_over_gamma", r"true $m_\mu / \gamma_\mu$ [GeV]", True),
+    ("omegammu_over_gamma", r"true $\omega m_\mu / \gamma_\mu$ [GeV]", True),
 ]
-
 
 def hist_panel(ax, values, masks, bins, xlabel):
     """Step histograms of values for each (label, mask); range from the finite values' 0.5-99.5 percentiles."""
