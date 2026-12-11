@@ -17,7 +17,8 @@ in GeV (Q2 in GeV^2):
   - omega m_mu / gamma_mu        muon events only (GeV^2; ~ size of the Q2 shift below)
 omega, Q2 and W are also drawn (dashed) after a mu -> e swap at fixed lepton 3-momentum
 (exact shifts, only true muon events change; see true_kinematics).
-A last panel shows the shifts (d_omega, d_W, -d_Q2) vs true E_mu, muon events only, log-log.
+A panel shows the shifts (d_omega, d_W, -d_Q2) vs true E_mu, muon events only, log-log; three more show the
+relative shifts d_omega/omega, -d_Q2/Q2, d_W/W vs omega, Q2, W (muon events only, log-log).
 CC and NC are drawn separately (unless --cc-only); the muon panels only contain true muon-flavour CC.
 Note: momenta are in the original GENIE frame (not rotated by the throws); everything here is
 rotation-invariant, so that does not matter.
@@ -164,6 +165,29 @@ def shift_panel(ax, kin, kin_swap, e_mu, is_mu):
     ax.legend(fontsize=8, markerscale=4)
 
 
+# (key, x label, y label, sign): sign makes the relative change positive for the log axis
+REL_PANELS = [
+    ("omega", r"true $\omega$ [GeV]", r"$\Delta\omega / \omega$", +1),
+    ("Q2", r"true $Q^2$ [GeV$^2$]", r"$-\Delta Q^2 / Q^2$", -1),
+    ("W", r"true $W$ [GeV]", r"$\Delta W / W$", +1),
+]
+
+
+def rel_shift_panel(ax, x, x_swap, is_mu, xlabel, ylabel, sign):
+    """Relative mu -> e shift (x_swap - x)/x vs the nominal x, muon events only, log-log."""
+    rel = sign * (x_swap - x) / np.where(x != 0, x, np.nan)
+    ok = is_mu & np.isfinite(rel) & (rel > 0) & (x > 0)
+    ax.scatter(x[ok], rel[ok], s=2, alpha=0.4, rasterized=True)
+    n_bad = np.sum(is_mu & np.isfinite(x_swap) & np.isfinite(x) & ~ok)
+    if n_bad:
+        print(f"note: {n_bad} muon events not shown in {ylabel} panel (non-positive value or shift, log scale)")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(rf"relative $\mu\to e$ shift ({ok.sum()} $\mu$ events)", fontsize=10)
+
+
 def plot_kinematics(paramreco, out, bins, cc_only):
     kin = true_kinematics(paramreco)
     kin_swap = true_kinematics(paramreco, apply_shifts=True)
@@ -175,7 +199,7 @@ def plot_kinematics(paramreco, out, bins, cc_only):
     muon_masks = [(r"$\mu^-$", pdg == 13), (r"$\mu^+$", pdg == -13)]
 
     ncols = 4
-    n_panels = len(PANELS) + 1  # + shifts vs E_mu
+    n_panels = len(PANELS) + 1 + len(REL_PANELS)  # + shifts vs E_mu + relative shifts
     nrows = int(np.ceil(n_panels / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 3.8 * nrows))
     axes = axes.ravel()
@@ -183,6 +207,8 @@ def plot_kinematics(paramreco, out, bins, cc_only):
         hist_panel(ax, kin[key], muon_masks if muon_only else general_masks, bins, xlabel,
                    values_shifted=kin_swap[key] if key in SHIFTED_KEYS else None)
     shift_panel(axes[len(PANELS)], kin, kin_swap, paramreco["LepE"].astype(np.float64), is_mu)
+    for ax, (key, xlabel, ylabel, sign) in zip(axes[len(PANELS) + 1:], REL_PANELS):
+        rel_shift_panel(ax, kin[key], kin_swap[key], is_mu, xlabel, ylabel, sign)
     for ax in axes[n_panels:]:
         ax.axis("off")
 
