@@ -12,6 +12,7 @@ by a running offset; the "files" dataset records (file, eventID_offset, n_entrie
 Joins on eventID (and eventID + uniqID for deposits) keep working after the merge.
 nd_paramreco.cafTree_event is NOT shifted (= eventID - eventID_offset of its file).
 """
+import os
 import sys
 
 import h5py
@@ -22,8 +23,12 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     out_name, inputs = sys.argv[1], sorted(sys.argv[2:])
-    if out_name in inputs:
-        sys.exit("ERROR: output file is also in the input list")
+    if out_name in inputs or os.path.exists(out_name):
+        # also catches a forgotten output name: "merge_h5.py *.h5" would make the first input the output
+        sys.exit(f"ERROR: output {out_name} already exists (or is an input): give a new output file first")
+    if out_name.startswith("/pnfs"):
+        print("WARNING: HDF5 needs random-access writes, which dCache (/pnfs) does not support;"
+              " write to /exp/dune/data or local disk and copy to /pnfs afterwards")
 
     offset = 0
     book = []  # (file, eventID offset, n_entries)
