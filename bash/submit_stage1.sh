@@ -4,7 +4,8 @@
 #   GENIE rootracker -> mu -> e lepton swap -> edep-sim (LAr bath, electrons)
 #
 # Run on a dunegpvm (AlmaLinux 9, native jobsub_lite). Each job runs
-#   produce_edep-paramreco_larbath_transrots_tdr.sh FIRST NPOT
+#   produce_edep-paramreco_larbath_transrots_tdr_lepswap.sh FIRST NPOT
+# (the lepton swap is the only difference from ..._tdr.sh; to run the old pipeline use -s <path to ..._tdr.sh>)
 # and gets seed = 1000000 + FIRST + PROCESS, so the output is FHC.<seed>.ndfd_preco_pairs.h5.
 # Expect ~0.13 selected pairs per 1e13 POT (1e15 POT/job -> ~130 pairs, ~1-2 h).
 #
@@ -58,7 +59,7 @@ while getopts "n:p:f:c:t:v:s:l:m:e:rRdh" o; do
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; v) VENV_TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;;
     d) DRY=true ;; r) REBUILD=true ;; R) REBUILD_VENV=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
-    *) sed -n '2,37p' "$0"; exit 0 ;;
+    *) sed -n '2,38p' "$0"; exit 0 ;;
   esac
 done
 
