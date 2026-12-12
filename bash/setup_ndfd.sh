@@ -49,4 +49,4 @@ mkdir -p "$MPLCONFIGDIR" "$PIP_CACHE_DIR"
 export NDFD_REPO NDFD_SETUP_DONE=1
 PS1="[sl7-ndfd] \u@\h:\W\$ "
 echo "ndfd-pairs environment ready (repo: $NDFD_REPO)"
-echo "  inspect pairs:  python \$NDFD_REPO/ndfd_depos/inspect_ndfd_h5.py FILE.h5 [--events | --event N]"
+echo "  inspect pairs:  python \$NDFD_REPO/ndfd_depos/utils/inspect_ndfd_h5.py FILE.h5 [--events | --event N]"
