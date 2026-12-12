@@ -7,6 +7,7 @@ Usage:
   python inspect_ndfd_h5.py FILE.h5 --events                # + per-event table
   python inspect_ndfd_h5.py FILE.h5 --event 3               # detail of one eventID
   python inspect_ndfd_h5.py FILE.h5 --event 3 --plot ev3.png  # + ND/FD deposit display (needs matplotlib)
+  python inspect_ndfd_h5.py FILE.h5 --lepton_swap [--event 3 --plot ev3.png]  # + mu -> e swapped events
 
 Every run also saves energy distributions over ALL given files (default ndfd_dists.png,
 change with --dists OUT.png, skip with --no-dists):
@@ -15,6 +16,16 @@ change with --dists OUT.png, skip with --no-dists):
   - FD/ND ratio of hadronic deposited energy, and energy fraction removed by the FD trim
   - true and ND-reco neutrino energy
 Note: the files have no trimmed ND quantities, only FD ones.
+
+--lepton_swap: also use fd_deps_electron (FD deposits of the lepton-swapped run, same eventIDs
+as fd_deps: mu -> e swapped when the primary lepton is a muon, the same event unchanged otherwise, e.g. NC;
+same FD vertex position and orientation as the fd_deps event):
+  - summary: electron-file events and their deposits, next to the ND (segments) and FD muon (fd_deps) ones
+  - --event --plot: the fd_deps_electron deposits in an extra column of the event display
+  - electron distributions over ALL given files in a separate file (default ndfd_dists_electron.png,
+    change with --dists_electron OUT.png; skipped with --no-dists): total deposited energy and deposits
+    per event (fd_deps_electron, FD muon, ND), fd_deps_electron / fd_deps ratio and scatter, split into
+    swapped and unchanged events
 
 Needs numpy + h5py; matplotlib for plots (all in the stage-1 venv, see bash/setup_ndfd.sh).
 """
@@ -28,6 +39,25 @@ import numpy as np
 PER_EVENT = ["vertices", "fd_vertices", "lepton", "nd_ehad", "fd_ehad", "fd_ehad_trim",
              "nd_paramreco", "fd_reco", "fd_reco_trim"]
 NUPDG = {14: "numu", -14: "numubar", 12: "nue", -12: "nuebar", 16: "nutau", -16: "nutaubar"}
+ELE = "fd_deps_electron"  # lepton-swapped FD deposits (same FD throw as fd_deps), see --lepton_swap
+
+
+def swapped_ids(f):
+    """eventIDs whose primary lepton (lepton dataset) is a muon, i.e. mu -> e swapped in fd_deps_electron."""
+    if "lepton" not in f or not f["lepton"].shape[0]:
+        return set()
+    lep = f["lepton"][()]
+    # pdg is stored as u4 by the writer -> reinterpret as signed
+    return set(lep["eventID"][np.abs(lep["pdg"].astype(np.uint32).view(np.int32)) == 13])
+
+
+def dep_sums(f, name):
+    """{eventID: (number of deposits, sum dE [MeV])} of a deposit dataset ({} if missing/empty)."""
+    if name not in f or not f[name].shape[0]:
+        return {}
+    d = f[name][()]
+    ids, inv, counts = np.unique(d["eventID"], return_inverse=True, return_counts=True)
+    return dict(zip(ids, zip(counts, np.bincount(inv, weights=d["dE"]))))
 
 
 def describe_dataset(name, obj):
@@ -43,7 +73,7 @@ def describe_dataset(name, obj):
     return line
 
 
-def summary(f):
+def summary(f, lepton_swap=False):
     print("Datasets:")
     for k in f.keys():
         print(describe_dataset(k, f[k]))
@@ -81,6 +111,32 @@ def summary(f):
             _, counts = np.unique(d["eventID"], return_counts=True)
             sumE = np.bincount(np.searchsorted(np.unique(d["eventID"]), d["eventID"]), weights=d["dE"])
             print(f"{name:<13s}: deps/event mean {counts.mean():8.0f};  sum dE/event mean {sumE.mean():8.1f} MeV")
+    if lepton_swap:
+        summary_electron(f)
+
+
+def summary_electron(f):
+    """fd_deps_electron events next to the ND and FD muon ones, swapped and unchanged events separately."""
+    print(f"\nLepton swap ({ELE}, same FD throw as fd_deps):")
+    if ELE not in f:
+        print(f"  no {ELE} dataset in this file (not made with the lepswap produce script?)")
+        return
+    ele = dep_sums(f, ELE)
+    fd = dep_sums(f, "fd_deps")
+    sw = swapped_ids(f)
+    print(f"  events: {ELE} {len(ele)}, fd_deps {len(fd)}, matching eventIDs {len(set(ele) & set(fd))};"
+          f"  swapped mu -> e {len(set(ele) & sw)}, unchanged {len(set(ele) - sw)}")
+    for sel_lab, ids in [("swapped", sorted(set(ele) & sw)), ("unchanged", sorted(set(ele) - sw))]:
+        if not ids:
+            continue
+        print(f"  {sel_lab} events ({len(ids)}):")
+        for name, lab in [("segments", "ND"), ("fd_deps", "FD"), (ELE, "FD electron file")]:
+            s = dep_sums(f, name)
+            if not s:
+                continue
+            n = np.array([s.get(i, (0, 0.0))[0] for i in ids])
+            e = np.array([s.get(i, (0, 0.0))[1] for i in ids])
+            print(f"    {lab:<17s} {name:<17s}: deps/event mean {n.mean():8.0f};  sum dE/event mean {e.mean():8.1f} MeV")
 
 
 def event_table(f):
@@ -105,7 +161,7 @@ def event_table(f):
               f"{fmt_v(v.get(i)):>24} {fmt_v(vf.get(i)):>24}")
 
 
-def event_detail(f, ev, plot=None):
+def event_detail(f, ev, plot=None, lepton_swap=False):
     print(f"\n=== eventID {ev} ===")
     for k in f.keys():
         ds = f[k]
@@ -130,6 +186,11 @@ def event_detail(f, ev, plot=None):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         panels = [k for k in ("segments", "fd_deps", "fd_deps_trim") if k in f]
+        if lepton_swap:
+            if ELE in f and np.any(f[ELE]["eventID"] == ev):
+                panels.append(ELE)
+            else:
+                print(f"\n--lepton_swap: no {ELE} deposits for eventID {ev} (no {ELE} in this file?)")
         fig, axes = plt.subplots(2, len(panels), figsize=(5 * len(panels), 8), squeeze=False)
         for j, k in enumerate(panels):
             d = f[k][()]
@@ -137,7 +198,9 @@ def event_detail(f, ev, plot=None):
             for i, (a, b) in enumerate([("z", "x"), ("z", "y")]):
                 ax = axes[i, j]
                 sc = ax.scatter(d[a], d[b], c=d["dE"], s=1, cmap="viridis")
-                ax.set_xlabel(f"{a} [cm]"); ax.set_ylabel(f"{b} [cm]"); ax.set_title(f"{k} ({b} vs {a})")
+                ax.set_xlabel(f"{a} [cm]"); ax.set_ylabel(f"{b} [cm]")
+                ax.set_title(f"{k} ({b} vs {a})" + ("" if k != ELE else ", "
+                             + ("mu -> e swapped" if ev in swapped_ids(f) else "unchanged")))
                 fig.colorbar(sc, ax=ax, label="dE [MeV]")
         fig.tight_layout()
         fig.savefig(plot, dpi=120)
@@ -248,6 +311,75 @@ def plot_dists(acc, out, nfiles):
     print(f"\nSaved energy distributions to {out}")
 
 
+def collect_dists_electron(f, acc):
+    """Append per-event quantities of the fd_deps_electron events to acc (+ swapped flag)."""
+    ele = dep_sums(f, ELE)
+    if not ele:
+        return
+    ids = sorted(ele)
+    sw = swapped_ids(f)
+    acc.setdefault("swapped", []).extend(i in sw for i in ids)
+    for name in ("segments", "fd_deps", ELE):
+        s = dep_sums(f, name)
+        if s:
+            acc.setdefault("dep_" + name, []).extend(s.get(i, (0, 0.0))[1] / 1e3 for i in ids)  # MeV -> GeV
+            acc.setdefault("n_" + name, []).extend(s.get(i, (0, 0.0))[0] for i in ids)
+
+
+def plot_dists_electron(acc, out, nfiles):
+    try:
+        import matplotlib
+    except ImportError:
+        print("\nElectron distributions need matplotlib (use the venv from bash/setup_ndfd.sh); skipped")
+        return
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    a = {k: np.asarray(v, dtype=float) for k, v in acc.items()}
+    if not len(a.get("dep_" + ELE, [])):
+        print(f"\nNo {ELE} events: no electron distributions plotted")
+        return
+    nev = len(a["dep_" + ELE])
+    sw = a["swapped"].astype(bool)
+    items = [("segments", "ND (segments)"), ("fd_deps", "FD (fd_deps)"), (ELE, f"FD electron file ({ELE})")]
+    fig, ax = plt.subplots(2, 2, figsize=(12, 9))
+
+    def hists(axis, prefix, title, xlabel):
+        present = [(a[prefix + k], lab) for k, lab in items if prefix + k in a]
+        hi = max(np.percentile(v, 99.5) for v, _ in present) * 1.05 or 1.0
+        bins = np.linspace(0, hi, 40)
+        for v, lab in present:
+            axis.hist(np.clip(v, 0, hi), bins=bins, histtype="step", lw=1.5, label=f"{lab} (mean {v.mean():.3g})")
+        axis.set_title(title); axis.set_xlabel(xlabel); axis.set_ylabel("events"); axis.legend(fontsize=8)
+
+    hists(ax[0, 0], "dep_", "Total deposited energy per event", "E_dep [GeV]")
+    hists(ax[0, 1], "n_", "Deposits per event", "number of deposits")
+
+    if "dep_fd_deps" in a:
+        e, mu = a["dep_" + ELE], a["dep_fd_deps"]
+        for sel, lab in ((sw, "swapped mu -> e"), (~sw, "unchanged")):
+            ok = sel & (mu > 0)
+            if not ok.any():
+                continue
+            r = e[ok] / mu[ok]
+            ax[1, 0].hist(np.clip(r, 0, 2), bins=np.linspace(0, 2, 41), histtype="step", lw=1.5,
+                          label=f"{lab}: {ok.sum()} events (mean {r.mean():.3g})")
+            ax[1, 1].scatter(mu[sel], e[sel], s=6, label=lab)
+        ax[1, 0].set_title(f"E_dep {ELE} / fd_deps")
+        ax[1, 0].set_xlabel("ratio"); ax[1, 0].set_ylabel("events"); ax[1, 0].legend(fontsize=8)
+        m = max(mu.max(), e.max())
+        ax[1, 1].plot([0, m], [0, m], "k--", lw=0.8)
+        ax[1, 1].set_title(f"Per-event total E_dep, {ELE} vs fd_deps")
+        ax[1, 1].set_xlabel("FD E_dep (fd_deps) [GeV]"); ax[1, 1].set_ylabel(f"E_dep ({ELE}) [GeV]")
+        ax[1, 1].legend(fontsize=8)
+    else:
+        ax[1, 0].set_visible(False); ax[1, 1].set_visible(False)
+
+    fig.suptitle(f"{ELE}: {nev} events ({sw.sum()} swapped mu -> e, {(~sw).sum()} unchanged) from {nfiles} file(s)")
+    fig.tight_layout()
+    fig.savefig(out, dpi=110)
+    print(f"\nSaved electron distributions to {out}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
@@ -256,20 +388,28 @@ def main():
     ap.add_argument("--plot", help="with --event: save ND/FD deposit display to this png")
     ap.add_argument("--dists", default="ndfd_dists.png", help="energy distributions png (default %(default)s)")
     ap.add_argument("--no-dists", action="store_true", help="do not plot energy distributions")
+    ap.add_argument("--lepton_swap", action="store_true",
+                    help="also use fd_deps_electron (lepton-swapped events): summary, event display, distributions")
+    ap.add_argument("--dists_electron", default="ndfd_dists_electron.png",
+                    help="with --lepton_swap: electron distributions png (default %(default)s)")
     a = ap.parse_args()
-    acc = {}
+    acc, acc_e = {}, {}
     for fn in a.files:
         print(f"\n######## {fn}")
         with h5py.File(fn, "r") as f:
-            summary(f)
+            summary(f, a.lepton_swap)
             if a.events:
                 event_table(f)
             if a.event is not None:
-                event_detail(f, a.event, a.plot)
+                event_detail(f, a.event, a.plot, a.lepton_swap)
             if not a.no_dists:
                 collect_dists(f, acc)
+                if a.lepton_swap:
+                    collect_dists_electron(f, acc_e)
     if not a.no_dists:
         plot_dists(acc, a.dists, len(a.files))
+        if a.lepton_swap:
+            plot_dists_electron(acc_e, a.dists_electron, len(a.files))
 
 
 if __name__ == "__main__":
