@@ -1,6 +1,7 @@
 #!/bin/bash
 # Submit stage 1 (ndfd_depos, DiffEdep branch) grid jobs:
 #   GENIE -> edep-sim (LAr bath + ND) -> ND_CAFMaker paramreco -> DUNE_ND_GeoEff throws -> pair h5
+#   GENIE rootracker -> mu -> e lepton swap -> edep-sim (LAr bath, electrons)
 #
 # Run on a dunegpvm (AlmaLinux 9, native jobsub_lite). Each job runs
 #   produce_edep-paramreco_larbath_transrots_tdr.sh FIRST NPOT
@@ -20,7 +21,7 @@
 #     -s  produce script                       (default $PRODUCE below)
 #     -l  expected lifetime                    (default 6h)
 #     -r  rebuild the code tarball (~15 MB, seconds) before submitting: needed after editing
-#         ND_CAFMaker/, DUNE_ND_GeoEff/ or sim_inputs_larbath_selected_ndfd_pairs/
+#         ND_CAFMaker/, DUNE_ND_GeoEff/, sim_inputs_larbath_selected_ndfd_pairs/ or ndfd_depos/lepton_swap/
 #     -R  rebuild the venv tarball (~1 GB, can take 20+ min on /exp): only after changing the venv
 #         Each tarball is built automatically if missing. The produce script is NOT in a tarball
 #         and is sent fresh at every submission.
@@ -36,13 +37,16 @@
 #
 
 REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
-PRODUCE=$REPO/ndfd_depos/nd-sim-tools/produce_scripts/produce_edep-paramreco_larbath_transrots_tdr.sh
+PRODUCE=$REPO/ndfd_depos/nd-sim-tools/produce_scripts/produce_edep-paramreco_larbath_transrots_tdr_lepswap.sh
 # Two tarballs: the code changes often and is small, the venv rarely changes and is ~1 GB.
 # In the job the code tarball is unpacked in $INPUT_TAR_DIR_LOCAL, the venv one in $INPUT_TAR_DIR_LOCAL_1.
 TARBALL=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/ndfd_code.tar.gz
 VENV_TARBALL=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/ndfd_venv.tar.gz
 INPUTS=$REPO/ndfd_depos/nd-sim-tools/inputs
 TAR_CONTENT="ND_CAFMaker DUNE_ND_GeoEff sim_inputs_larbath_selected_ndfd_pairs"
+# also in the code tarball, from outside $INPUTS: the mu -> e lepton swap (ndfd_depos/lepton_swap)
+EXTRA_PARENT=$REPO/ndfd_depos
+CODE_EXTRA="lepton_swap"
 VENV_CONTENT=".venv_3.9.2_ndfd_pairs"
 NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false; REBUILD=false; REBUILD_VENV=false
 # not called MAIL: login shells set MAIL to the system mailbox path
@@ -54,7 +58,7 @@ while getopts "n:p:f:c:t:v:s:l:m:e:rRdh" o; do
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; v) VENV_TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;;
     d) DRY=true ;; r) REBUILD=true ;; R) REBUILD_VENV=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
-    *) sed -n '2,36p' "$0"; exit 0 ;;
+    *) sed -n '2,37p' "$0"; exit 0 ;;
   esac
 done
 
@@ -66,28 +70,34 @@ if [ -z "$JOBSUB_DROPBOX_SERVER_LIST" ] && [ -z "$_SUBMIT_STAGE1_RELOGIN" ]; the
 fi
 command -v jobsub_submit >/dev/null || { echo "jobsub_submit not found (run on a dunegpvm)"; exit 1; }
 
-# prepare_tarball TARBALL REBUILD FLAG CONTENT...: (re)build it if asked or missing, else warn if stale
+# prepare_tarball TARBALL REBUILD FLAG EXTRA CONTENT...: (re)build it if asked or missing, else warn if stale.
+# CONTENT: dirs in $INPUTS; EXTRA: a dir in $EXTRA_PARENT also put at the top of the tarball ("" for none)
 prepare_tarball() {
-  local tarball=$1 rebuild=$2 flag=$3; shift 3
+  local tarball=$1 rebuild=$2 flag=$3 extra=$4; shift 4
+  local excl=() extra_args=()
+  [ -n "$extra" ] && { excl=(--exclude=__pycache__); extra_args=(-C "$EXTRA_PARENT" "$extra"); }
   if ! $rebuild && [ ! -f "$tarball" ]; then
     echo "$tarball does not exist: building it"; rebuild=true
+  elif ! $rebuild && [ -n "$extra" ] && ! tar -tzf "$tarball" "$extra" >/dev/null 2>&1; then
+    echo "$tarball has no $extra/: rebuilding it"; rebuild=true
   fi
   if $rebuild; then
-    echo "Building $tarball from $INPUTS ($*)"
+    echo "Building $tarball from $INPUTS ($*)${extra:+ and $EXTRA_PARENT ($extra)}"
     if $DRY; then echo "  (dry run: not built)"; return; fi
     mkdir -p "$(dirname "$tarball")"
     # write to a temp file and move, so a failed tar never leaves a truncated tarball
-    tar -C "$INPUTS" -czf "$tarball.tmp" "$@" && mv "$tarball.tmp" "$tarball" \
+    tar "${excl[@]}" -C "$INPUTS" -czf "$tarball.tmp" "$@" "${extra_args[@]}" && mv "$tarball.tmp" "$tarball" \
       || { rm -f "$tarball.tmp"; echo "tar failed"; exit 1; }
     ls -lh "$tarball"
   else
     local newer
-    newer=$(cd "$INPUTS" && find "$@" -newer "$tarball" -type f 2>/dev/null | head -3)
+    newer=$( (cd "$INPUTS" && find "$@" -newer "$tarball" -type f 2>/dev/null;
+              [ -n "$extra" ] && cd "$EXTRA_PARENT" && find "$extra" -newer "$tarball" -type f ! -path '*__pycache__*' 2>/dev/null) | head -3)
     [ -n "$newer" ] && echo "WARNING: files changed since $tarball was made (e.g. $(echo $newer)); use $flag to rebuild"
   fi
 }
-prepare_tarball "$TARBALL" $REBUILD -r $TAR_CONTENT
-prepare_tarball "$VENV_TARBALL" $REBUILD_VENV -R $VENV_CONTENT
+prepare_tarball "$TARBALL" $REBUILD -r "$CODE_EXTRA" $TAR_CONTENT
+prepare_tarball "$VENV_TARBALL" $REBUILD_VENV -R "" $VENV_CONTENT
 
 case $MAILMODE in
   never)  MAIL_OPTS=(--mail_never) ;;
