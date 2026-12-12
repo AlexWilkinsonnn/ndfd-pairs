@@ -22,7 +22,9 @@ Either way the hadronic system (visible hadrons and/or nuclear remnant) must abs
 change (p_mu - p_e); how it is shared is a separate choice, not made here (these are lepton-side shifts only).
 Both are overlaid on the histograms of the variables they change.
 Figure 1 (--out) also has the same-p shifts (d_omega, d_W, -d_Q2) vs true E_mu and the relative shifts
-d_omega/omega, -d_Q2/Q2, d_W/W vs omega, Q2, W (muon events only, log-log).
+d_omega/omega, -d_Q2/Q2, d_W/W vs omega, Q2, W (muon events only, log-log), and the energy shift
+Delta = E_mu - E_e overlaid with the missing energy E_miss = E_nu - E_mu - sum(E_had), E_had = kinetic
+energy for nucleons and total energy for other hadrons (primaries, no leptons/nuclear remnant).
 Figure 2 (<out>_swapE.png), same-E swap: dp = |p_e| - |p_mu| and |d|q||, |dW|, |dQ2| vs E_mu; relative
 |d|q||/|q|, |dQ2|/Q2, |dW|/W; and |dp| overlaid with the target-nucleon (Fermi) momentum proxy
 |p_miss| = |sum of final-state hadron momenta (primaries, no leptons/nuclear remnant) - q|.
@@ -259,22 +261,29 @@ def rel_shift_panel(ax, x, x_swap, is_mu, xlabel, ylabel, sign):
 GENIE_MODE_QE = 1  # nd_paramreco.mode = GENIE ScatteringTypeId (kScQuasiElastic = 1)
 
 
-def missing_momentum(files):
-    """Per-event missing momentum p_miss = sum(final-state hadron momenta) - q (GeV, shape (3, n)),
-    aligned with load_dataset("nd_paramreco", files, ...) (same file and row order).
+NUCLEON_PDGS = (2212, 2112)
+
+
+def missing_kinematics(files):
+    """Per-event missing momentum and missing energy (GeV), aligned with load_dataset("nd_paramreco", files, ...)
+    (same file and row order):
+        p_miss = sum(final-state hadron momenta) - q                           shape (3, n)
+        E_miss = E_nu - E_lep - sum(E_had),  E_had = kinetic energy T = E - m for nucleons (p, n),
+                                             total energy E for every other hadron (pi, K, gamma, ...)
 
     q = p_nu - p_lep from nd_paramreco; hadrons from `primaries` (GENIE status-1 particles, MeV):
     every row that is not a lepton (|pdg| 11..16) and not a nucleus / GENIE pseudo-particle
     (|pdg| >= 1e9, i.e. the nuclear remnant). Both are in the same (unrotated) GENIE frame.
-    For a single-nucleon knockout with no FSI, p_miss is the initial (Fermi) nucleon momentum; with FSI,
-    2p2h, pion production or a remnant recoil it is only the usual missing-momentum proxy for it.
-    Returns (p_miss, n_had); None if a file has no `primaries`."""
-    p_miss_all, n_had_all = [], []
+    For a single-nucleon knockout with no FSI, p_miss is the initial (Fermi) nucleon momentum and E_miss the
+    removal energy (separation + residual-nucleus recoil/excitation); with FSI, 2p2h, pion production or a
+    remnant recoil they are only the usual missing-momentum / missing-energy proxies.
+    Returns (p_miss, e_miss, n_had); None if a file has no `primaries`."""
+    p_miss_all, e_miss_all, n_had_all = [], [], []
     n_unmatched, lep_dev = 0, []
     for fname in files:
         with h5py.File(fname, "r") as fin:
             if "primaries" not in fin:
-                print(f"note: {fname} has no primaries dataset, skipping the Fermi-momentum panel")
+                print(f"note: {fname} has no primaries dataset, skipping the missing p / E panels")
                 return None
             pr = fin["nd_paramreco"][:]
             prim = fin["primaries"][:]
@@ -286,6 +295,9 @@ def missing_momentum(files):
         pev = prim["eventID"].astype(np.int64)
         apdg = np.abs(prim["pdg"].astype(np.int32))  # u4 wrap -> signed
         p = np.stack([prim[f"p{i}_MeV"].astype(np.float64) for i in range(3)]) * 1e-3  # GeV
+        e = prim["p3_MeV"].astype(np.float64) * 1e-3                                     # GeV
+        mass = np.sqrt(np.clip(e**2 - (p**2).sum(axis=0), 0., None))
+        e_had = np.where(np.isin(apdg, NUCLEON_PDGS), e - mass, e)  # T for nucleons, E otherwise
 
         order = np.argsort(ev)
         pos = np.clip(np.searchsorted(ev[order], pev), 0, len(ev) - 1)
@@ -299,6 +311,9 @@ def missing_momentum(files):
             np.add.at(sum_had[k], row[had], p[k, had])
         n_had_all.append(np.bincount(row[had], minlength=len(ev)))
         p_miss_all.append(sum_had - q)
+        sum_e = np.zeros(len(ev))
+        np.add.at(sum_e, row[had], e_had[had])
+        e_miss_all.append(pr["Ev"].astype(np.float64) - pr["LepE"].astype(np.float64) - sum_e)
 
         # sanity check: the muon in primaries must be the CAF lepton (same GENIE record and frame)
         mu = matched & (apdg == 13)
@@ -314,31 +329,31 @@ def missing_momentum(files):
     if lep_dev.size:
         print(f"check: max |p_mu(primaries) - LepMom(CAF)| = {1e3 * lep_dev.max():.3f} MeV "
               f"over {lep_dev.size} events (should be ~0)")
-    return np.concatenate(p_miss_all, axis=1), np.concatenate(n_had_all)
+    return np.concatenate(p_miss_all, axis=1), np.concatenate(e_miss_all), np.concatenate(n_had_all)
 
 
-def fermi_panel(ax, p_miss, n_had, dp, delta, is_mu, mode, bins):
-    """|p_miss| (proxy for the target-nucleon momentum) vs the lepton-swap momentum shift dp (same E_lep)
-    and energy shift Delta (same p_lep), in MeV, muon events with >= 1 hadron. Log-log."""
-    sel = is_mu & (n_had > 0)
-    pm = 1e3 * np.linalg.norm(p_miss, axis=0)
+def missing_panel(ax, miss, shift, sel, is_qe, bins, miss_label, shift_label, xlabel, title):
+    """Histogram of a missing quantity (all selected events and QE only) vs the lepton-swap shift,
+    in MeV or MeV/c (inputs in GeV), log-log. Non-positive values cannot be drawn: their count is printed."""
     edges = np.geomspace(0.1, 3000., bins + 1)
     series = [
-        (pm[sel], "-", rf"$|\vec p_{{miss}}|$, all $\mu$ CC"),
-        (pm[sel & (mode == GENIE_MODE_QE)], "-", rf"$|\vec p_{{miss}}|$, QE only"),
-        (1e3 * dp[sel], "--", r"$|\delta\vec p|$, swap at same $E_\ell$"),
-        (1e3 * delta[sel], ":", r"$\Delta E$, swap at same $\vec p_\ell$ (ref.)"),
+        (1e3 * miss[sel], "-", rf"{miss_label}, all $\mu$ CC"),
+        (1e3 * miss[sel & is_qe], "-", rf"{miss_label}, QE only"),
+        (1e3 * shift[sel], "--", shift_label),
     ]
     for v, ls, label in series:
-        v = v[np.isfinite(v) & (v > 0)]
+        v = v[np.isfinite(v)]
+        n_nonpos = np.sum(v <= 0)
+        if n_nonpos:
+            print(f"note: {title}: {n_nonpos} of {v.size} entries of '{label}' are <= 0, not shown (log axis)")
+        v = v[v > 0]
         if v.size:
             ax.hist(v, bins=edges, histtype="step", lw=1.5, ls=ls, label=f"{label} ({v.size}, med {np.median(v):.1f})")
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel("[MeV/c] or [MeV]")
+    ax.set_xlabel(xlabel)
     ax.set_ylabel("events / bin")
-    ax.set_title(r"swap shift vs target-nucleon momentum ($\vec p_{miss} = \sum \vec p_{had} - \vec q$)",
-                 fontsize=9)
+    ax.set_title(title, fontsize=9)
     ax.legend(fontsize=7)
 
 
@@ -356,7 +371,10 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
 
     # --- figure 1: kinematics with both swaps overlaid + same-p swap shifts
     ncols = 4
-    n_panels = len(PANELS) + 1 + len(REL_PANELS["p"])  # + shifts vs E_mu + relative shifts
+    miss = missing_kinematics(files)
+    sel_had = is_mu & (miss[2] > 0) if miss is not None else None
+    is_qe = paramreco["mode"] == GENIE_MODE_QE
+    n_panels = len(PANELS) + 1 + len(REL_PANELS["p"]) + 1  # + shifts vs E_mu + relative shifts + E_miss
     nrows = int(np.ceil(n_panels / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 3.8 * nrows))
     axes = axes.ravel()
@@ -366,6 +384,13 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     shift_panel(axes[len(PANELS)], shift_series(kin, kin_sw["p"], "p"), e_mu, is_mu, "p")
     for ax, (key, xlabel, ylabel, sign) in zip(axes[len(PANELS) + 1:], REL_PANELS["p"]):
         rel_shift_panel(ax, kin[key], kin_sw["p"][key], is_mu, xlabel, ylabel, sign)
+    ax_e = axes[n_panels - 1]
+    if miss is None:
+        ax_e.text(0.5, 0.5, "no primaries dataset", ha="center", va="center", transform=ax_e.transAxes)
+    else:
+        missing_panel(ax_e, miss[1], delta, sel_had, is_qe, bins,
+                      r"$E_{miss}$", r"$\Delta E = E_\mu - E_e$, swap at same $\vec p_\ell$", "energy [MeV]",
+                      r"$E_{miss} = E_\nu - E_\mu - \sum E_{had}$ ($E_{had} = T$ for p, n; $E$ otherwise)")
     for ax in axes[n_panels:]:
         ax.axis("off")
 
@@ -383,11 +408,12 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     shift_panel(axes[0], shift_series(kin, kin_sw["E"], "E", dp), e_mu, is_mu, "E")
     for ax, (key, xlabel, ylabel, sign) in zip(axes[1:4], REL_PANELS["E"]):
         rel_shift_panel(ax, kin[key], kin_sw["E"][key], is_mu, xlabel, ylabel, sign)
-    pm = missing_momentum(files)
-    if pm is None:
+    if miss is None:
         axes[4].text(0.5, 0.5, "no primaries dataset", ha="center", va="center", transform=axes[4].transAxes)
     else:
-        fermi_panel(axes[4], pm[0], pm[1], dp, delta, is_mu, paramreco["mode"], bins)
+        missing_panel(axes[4], np.linalg.norm(miss[0], axis=0), dp, sel_had, is_qe, bins,
+                      r"$|\vec p_{miss}|$", r"$\delta p = |\vec p_e| - |\vec p_\mu|$, swap at same $E_\ell$",
+                      "momentum [MeV/c]", r"$\vec p_{miss} = \sum \vec p_{had} - \vec q$")
     axes[5].axis("off")
     fig.suptitle(r"$\mu\to e$ swap at the same lepton energy ($\omega$ unchanged, $\vec q$ changes by "
                  r"$-\delta p\,\hat p_\ell$)")
