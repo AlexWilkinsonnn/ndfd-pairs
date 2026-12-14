@@ -121,7 +121,7 @@ ls -lrt /pnfs/dune/scratch/users/lorenzog/ndfd_pairs_test/FHC/pair_allinfo_h5/ |
 - **`..._tdr.sh`:** the same pipeline without the lepton swap. It still has its own hard-coded paths and does not create folders.
 
 Currently:
-
+ 
 ```
 /pnfs/dune/scratch/users/lorenzog/ndfd_pairs_test/FHC/pair_allinfo_h5/FHC.<seed>.ndfd_preco_pairs.h5
 ```
