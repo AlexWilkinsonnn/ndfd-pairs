@@ -28,6 +28,11 @@ energy for nucleons and total energy for other hadrons (primaries, no leptons/nu
 Figure 2 (<out>_swapE.png), same-E swap: dp = |p_e| - |p_mu| and |d|q||, |dW|, |dQ2| vs E_mu; relative
 |d|q||/|q|, |dQ2|/Q2, |dW|/W; and |dp| overlaid with the target-nucleon (Fermi) momentum proxy
 |p_miss| = |sum of final-state hadron momenta (primaries, no leptons/nuclear remnant) - q|.
+Lepton-swap files (with a lepton_electron dataset, i.e. from the ..._lepswap.sh produce script): the ACTUAL
+swap (dash-dot), i.e. omega, |q|, Q2, W recomputed with the electron of lepton_electron instead of the muon of
+lepton (neutrino from nd_paramreco), overlaid on the histograms. Figure 3 (<out>_actual.png) compares, per
+variable, the actual shifts with the two mathematical ones (top), and actual - mathematical for the swap
+choice the electrons were made with (bottom, inferred from E_e vs E_mu; should be ~0, float32 noise).
 CC and NC are drawn separately (unless --cc-only); the muon panels only contain true muon-flavour CC.
 Note: momenta are in the original GENIE frame (not rotated by the throws); everything here is
 rotation-invariant, so that does not matter.
@@ -258,6 +263,134 @@ def rel_shift_panel(ax, x, x_swap, is_mu, xlabel, ylabel, sign):
     ax.set_title(rf"relative $\mu\to e$ shift ({ok.sum()} $\mu$ events)", fontsize=10)
 
 
+ACTUAL_STYLE = ("-.", r"actual $\mu\to e$ (lepton_electron)")
+ACTUAL_KEYS = ("omega", "q3", "Q2", "W")
+
+
+def load_swapped_leptons(files):
+    """Final-state lepton 4-momenta (GeV, (4, n): px, py, pz, E) before and after the lepton swap, from the
+    `lepton` and `lepton_electron` datasets, aligned with load_dataset("nd_paramreco", files, ...) (same file
+    and row order, matched on eventID). NaN for events missing from either dataset.
+    Returns (lep, lep_e, pdg_e), or None if a file has no lepton_electron (not a lepton-swap file)."""
+    lep_all, lep_e_all, pdg_e_all = [], [], []
+    for fname in files:
+        with h5py.File(fname, "r") as fin:
+            if "lepton_electron" not in fin:
+                return None
+            ev = fin["nd_paramreco"]["eventID"].astype(np.int64)
+            out = []
+            for name in ("lepton", "lepton_electron"):
+                d = fin[name][:]
+                p4 = np.full((4, len(ev)), np.nan)
+                pdg = np.zeros(len(ev), dtype=np.int64)
+                d_ev = d["eventID"].astype(np.int64)
+                ok = np.zeros(len(ev), dtype=bool)
+                if len(d_ev):
+                    order = np.argsort(d_ev)
+                    pos = np.clip(np.searchsorted(d_ev[order], ev), 0, len(d_ev) - 1)
+                    ok = d_ev[order][pos] == ev
+                    row = order[pos[ok]]
+                    for k in range(4):
+                        p4[k, ok] = d[f"p{k}_MeV"][row].astype(np.float64) * 1e-3
+                    pdg[ok] = d["pdg"][row].astype(np.int32)  # u4 wrap -> signed
+                if (~ok).any():
+                    print(f"WARNING: {fname}: {np.sum(~ok)} nd_paramreco events missing from {name}")
+                out.append((p4, pdg))
+        lep_all.append(out[0][0])
+        lep_e_all.append(out[1][0])
+        pdg_e_all.append(out[1][1])
+    return np.concatenate(lep_all, axis=1), np.concatenate(lep_e_all, axis=1), np.concatenate(pdg_e_all)
+
+
+def lepton_side(paramreco, lep):
+    """omega, |q|, Q2 = |q|^2 - omega^2, W^2 = M^2 + 2 M omega - Q2 for a final-state lepton 4-vector (GeV),
+    neutrino from nd_paramreco."""
+    nu = np.stack([paramreco[f"NuMom{c}"].astype(np.float64) for c in "XYZ"])
+    omega = paramreco["Ev"].astype(np.float64) - lep[3]
+    q3 = np.linalg.norm(nu - lep[:3], axis=0)
+    q2 = q3**2 - omega**2
+    return {"omega": omega, "q3": q3, "Q2": q2, "W2": M_NUCLEON**2 + 2. * M_NUCLEON * omega - q2}
+
+
+def actual_kinematics(paramreco, kin, swapped):
+    """kin (from true_kinematics) shifted by the ACTUAL lepton swap: each variable changes by
+    f(electron of lepton_electron) - f(muon of lepton), f from lepton_side; W via W^2. Shifting the CAF values,
+    as true_kinematics does, keeps CAF-vs-lepton rounding out of the comparison with the mathematical shifts.
+    Prints the checks: lepton (muon) vs CAF lepton, electron pdgs, non-muon events unchanged.
+    Returns (kin_act, conserve), conserve = "E" or "p": the swap choice the electrons were made with."""
+    lep, lep_e, pdg_e = swapped
+    is_mu = np.abs(paramreco["LepPDG"]) == 13
+    caf_lep = np.stack([paramreco[f"LepMom{c}"].astype(np.float64) for c in "XYZ"]
+                       + [paramreco["LepE"].astype(np.float64)])
+    dev = np.abs(lep - caf_lep).max(axis=0)
+    print(f"check: max |p4(lepton) - lepton(CAF)| = {1e3 * np.nanmax(dev):.3f} MeV "
+          f"over {np.isfinite(dev).sum()} events (should be ~0)")
+    n_bad_pdg = np.sum(is_mu & (np.abs(pdg_e) != 11))
+    if n_bad_pdg:
+        print(f"WARNING: {n_bad_pdg} muon events whose lepton_electron is not an electron")
+    n_changed = np.sum(~is_mu & (np.abs(lep_e - lep).max(axis=0) > 1e-6))
+    if n_changed:
+        print(f"WARNING: {n_changed} non-muon events whose lepton changed in lepton_electron")
+    f_mu, f_e = lepton_side(paramreco, lep), lepton_side(paramreco, lep_e)
+    d = {k: f_e[k] - f_mu[k] for k in f_mu}
+    kin_act = dict(kin)
+    for k in ("omega", "q3", "Q2"):
+        kin_act[k] = kin[k] + d[k]
+    with np.errstate(invalid="ignore"):
+        kin_act["W"] = np.sqrt(kin["W"]**2 + d["W2"])
+    # swap choice: same energy (E_e = E_mu) or same momentum (|p_e| = |p_mu|)
+    de = np.abs(lep_e[3] - lep[3])[is_mu]
+    dpm = np.abs(np.linalg.norm(lep_e[:3], axis=0) - np.linalg.norm(lep[:3], axis=0))[is_mu]
+    conserve = "E" if np.nanmedian(de) <= np.nanmedian(dpm) else "p"
+    print(f"actual swap: {conserve} conserved (median |E_e - E_mu| = {1e3 * np.nanmedian(de):.4f} MeV, "
+          f"median ||p_e| - |p_mu|| = {1e3 * np.nanmedian(dpm):.4f} MeV, {is_mu.sum()} muon events)")
+    return kin_act, conserve
+
+
+ACTUAL_PANELS = [("omega", r"\omega", "GeV"), ("q3", r"|\vec q|", "GeV"), ("Q2", "Q^2", "GeV$^2$"), ("W", "W", "GeV")]
+
+
+def plot_actual(kin, kin_sw, kin_act, conserve, is_mu, bins, out):
+    """Figure 3: per variable, |shift| of the actual swap vs the two mathematical ones (top, log-log),
+    and actual - mathematical shift for the swap choice used (bottom). Muon events only."""
+    fig, axes = plt.subplots(2, len(ACTUAL_PANELS), figsize=(4.6 * len(ACTUAL_PANELS), 3.9 * 2))
+    edges = np.geomspace(1e-6, 10., bins + 1)
+    for j, (key, sym, unit) in enumerate(ACTUAL_PANELS):
+        ax = axes[0, j]
+        series = [(kin_act[key] - kin[key], "-", ACTUAL_STYLE[1])]
+        series += [(kin_sw[s][key] - kin[key], SWAP_STYLES[s][0], SWAP_STYLES[s][1]) for s in SWAP_STYLES]
+        for d, ls, label in series:
+            v = np.abs(d[is_mu])
+            v = v[np.isfinite(v)]
+            n_below = np.sum(v < edges[0])
+            v = v[v >= edges[0]]
+            ax.hist(v, bins=edges, histtype="step", lw=1.5, ls=ls,
+                    label=f"{label} ({v.size}" + (f", {n_below} below range" if n_below else "") + ")")
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlabel(rf"$|\Delta {sym}|$ [{unit}]")
+        ax.set_ylabel("muon events / bin")
+        ax.set_title(rf"$\mu\to e$ shift of ${sym}$", fontsize=10)
+        ax.legend(fontsize=7)
+
+        ax = axes[1, j]
+        r = (kin_act[key] - kin_sw[conserve][key])[is_mu]
+        r = r[np.isfinite(r)]
+        if r.size:
+            lim = max(np.max(np.abs(r)), 1e-12)
+            ax.hist(r, bins=bins, range=(-lim, lim), histtype="step", lw=1.5)
+            print(f"actual - mathematical (same {conserve}) shift of {key}: max |diff| = {lim:.3g} "
+                  f"{unit.replace('$', '')}, {r.size} muon events")
+        ax.set_yscale("log")
+        ax.set_xlabel(rf"$\Delta {sym}$: actual $-$ mathematical [{unit}]")
+        ax.set_ylabel("muon events / bin")
+        ax.set_title(f"vs {SWAP_STYLES[conserve][1]} (the choice used)", fontsize=10)
+    fig.suptitle(r"Actual $\mu\to e$ swap (lepton_electron) vs the mathematical shifts (muon events)")
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    print(f"saved {out}")
+
+
 GENIE_MODE_QE = 1  # nd_paramreco.mode = GENIE ScatteringTypeId (kScQuasiElastic = 1)
 
 
@@ -365,6 +498,8 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     is_mu = np.abs(paramreco["LepPDG"]) == 13
     pdg = paramreco["LepPDG"]
     e_mu = paramreco["LepE"].astype(np.float64)
+    swapped = load_swapped_leptons(files)
+    kin_act, conserve = actual_kinematics(paramreco, kin, swapped) if swapped is not None else (None, None)
 
     general_masks = [("CC", is_cc)] if cc_only else [("CC", is_cc), ("NC", ~is_cc)]
     muon_masks = [(r"$\mu^-$", pdg == 13), (r"$\mu^+$", pdg == -13)]
@@ -380,6 +515,8 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     axes = axes.ravel()
     for ax, (key, xlabel, muon_only) in zip(axes, PANELS):
         shifted = [(kin_sw[s][key], *SWAP_STYLES[s]) for s in SWAP_STYLES if key in SHIFTED_KEYS[s]]
+        if kin_act is not None and key in ACTUAL_KEYS:
+            shifted.append((kin_act[key], *ACTUAL_STYLE))
         hist_panel(ax, kin[key], muon_masks if muon_only else general_masks, bins, xlabel, shifted)
     shift_panel(axes[len(PANELS)], shift_series(kin, kin_sw["p"], "p"), e_mu, is_mu, "p")
     for ax, (key, xlabel, ylabel, sign) in zip(axes[len(PANELS) + 1:], REL_PANELS["p"]):
@@ -422,6 +559,10 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     out_e = f"{stem}_swapE.{ext}" if dot else f"{out}_swapE"
     fig.savefig(out_e, dpi=150)
     print(f"saved {out_e}")
+
+    # --- figure 3: actual swap (lepton_electron) vs the mathematical shifts
+    if kin_act is not None:
+        plot_actual(kin, kin_sw, kin_act, conserve, is_mu, bins, f"{stem}_actual.{ext}" if dot else f"{out}_actual")
 
 
 def main():

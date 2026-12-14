@@ -7,6 +7,8 @@ Usage:
   python inspect_ndfd_h5.py FILE.h5 --events                # + per-event table
   python inspect_ndfd_h5.py FILE.h5 --event 3               # detail of one eventID
   python inspect_ndfd_h5.py FILE.h5 --event 3 --plot ev3.png  # + ND/FD deposit display (needs matplotlib)
+  python inspect_ndfd_h5.py FILE.h5 --event 3 -i          # same display in an interactive window (zoom, pan);
+                                                          # needs a display (ssh -Y on the gpvm); --plot also saves it
   python inspect_ndfd_h5.py FILE.h5 --lepton_swap [--event 3 --plot ev3.png]  # + mu -> e swapped events
 
 Every run also saves energy distributions over ALL given files (default ndfd_dists.png,
@@ -161,7 +163,7 @@ def event_table(f):
               f"{fmt_v(v.get(i)):>24} {fmt_v(vf.get(i)):>24}")
 
 
-def event_detail(f, ev, plot=None, lepton_swap=False):
+def event_detail(f, ev, plot=None, lepton_swap=False, interactive=False):
     print(f"\n=== eventID {ev} ===")
     for k in f.keys():
         ds = f[k]
@@ -177,24 +179,28 @@ def event_detail(f, ev, plot=None, lepton_swap=False):
                 print("  " + ", ".join(fmt(n) for n in rows.dtype.names if n != "eventID"))
         else:
             print(f"\n[{k}] {len(rows)} deposits, sum dE = {rows['dE'].sum():.1f} MeV")
-    if plot:
+    if plot or interactive:
         try:
             import matplotlib
         except ImportError:
-            print("\n--plot needs matplotlib (pip install matplotlib in the venv, or copy the file locally)")
+            print("\n--plot/-i need matplotlib (pip install matplotlib in the venv, or copy the file locally)")
             return
-        matplotlib.use("Agg")
+        if not interactive:
+            matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         panels = [k for k in ("segments", "fd_deps", "fd_deps_trim") if k in f]
         if lepton_swap:
             if ELE in f and np.any(f[ELE]["eventID"] == ev):
-                panels.append(ELE)
+                # fd_deps as third column, next to fd_deps_electron
+                panels = [k for k in ("segments", "fd_deps_trim", "fd_deps") if k in f] + [ELE]
             else:
                 print(f"\n--lepton_swap: no {ELE} deposits for eventID {ev} (no {ELE} in this file?)")
         fig, axes = plt.subplots(2, len(panels), figsize=(5 * len(panels), 8), squeeze=False)
+        data = {}
         for j, k in enumerate(panels):
             d = f[k][()]
             d = d[d["eventID"] == ev]
+            data[k] = d
             for i, (a, b) in enumerate([("z", "x"), ("z", "y")]):
                 ax = axes[i, j]
                 sc = ax.scatter(d[a], d[b], c=d["dE"], s=1, cmap="viridis")
@@ -202,9 +208,30 @@ def event_detail(f, ev, plot=None, lepton_swap=False):
                 ax.set_title(f"{k} ({b} vs {a})" + ("" if k != ELE else ", "
                              + ("mu -> e swapped" if ev in swapped_ids(f) else "unchanged")))
                 fig.colorbar(sc, ax=ax, label="dE [MeV]")
+        # fd_deps and fd_deps_electron: same x, y and z ranges (same FD frame), to compare them directly
+        same = [k for k in ("fd_deps", ELE) if k in panels and len(data[k])]
+        if len(same) == 2:
+            lims = {}
+            for c in "xyz":
+                lo = min(data[k][c].min() for k in same); hi = max(data[k][c].max() for k in same)
+                pad = 0.05 * (hi - lo) or 1.0
+                lims[c] = (lo - pad, hi + pad)
+            for k in same:
+                for i, (a, b) in enumerate([("z", "x"), ("z", "y")]):
+                    axes[i, panels.index(k)].set_xlim(lims[a])
+                    axes[i, panels.index(k)].set_ylim(lims[b])
         fig.tight_layout()
-        fig.savefig(plot, dpi=120)
-        print(f"\nSaved event display to {plot}")
+        if plot:
+            fig.savefig(plot, dpi=120)
+            print(f"\nSaved event display to {plot}")
+        if interactive:
+            if matplotlib.get_backend().lower() in ("agg", "pdf", "svg", "ps", "cairo", "template"):
+                print(f"\n-i: no interactive matplotlib backend ({matplotlib.get_backend()}): no display? "
+                      "Use ssh -Y (X forwarding), or --plot to save a png")
+            else:
+                print("\n-i: showing the event display, close the window to continue")
+                plt.show()
+        plt.close(fig)
 
 
 def collect_dists(f, acc):
@@ -386,6 +413,8 @@ def main():
     ap.add_argument("--events", action="store_true", help="print one line per event")
     ap.add_argument("--event", type=int, help="print everything for this eventID")
     ap.add_argument("--plot", help="with --event: save ND/FD deposit display to this png")
+    ap.add_argument("-i", "--interactive", action="store_true",
+                    help="with --event: open the ND/FD deposit display in an interactive window")
     ap.add_argument("--dists", default="ndfd_dists.png", help="energy distributions png (default %(default)s)")
     ap.add_argument("--no-dists", action="store_true", help="do not plot energy distributions")
     ap.add_argument("--lepton_swap", action="store_true",
@@ -393,6 +422,8 @@ def main():
     ap.add_argument("--dists_electron", default="ndfd_dists_electron.png",
                     help="with --lepton_swap: electron distributions png (default %(default)s)")
     a = ap.parse_args()
+    if a.interactive and a.event is None:
+        ap.error("-i/--interactive needs --event")
     acc, acc_e = {}, {}
     for fn in a.files:
         print(f"\n######## {fn}")
@@ -401,7 +432,7 @@ def main():
             if a.events:
                 event_table(f)
             if a.event is not None:
-                event_detail(f, a.event, a.plot, a.lepton_swap)
+                event_detail(f, a.event, a.plot, a.lepton_swap, a.interactive)
             if not a.no_dists:
                 collect_dists(f, acc)
                 if a.lepton_swap:
