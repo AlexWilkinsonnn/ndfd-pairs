@@ -22,7 +22,8 @@
 #     -s  produce script                       (default $PRODUCE below)
 #     -l  expected lifetime                    (default 6h)
 #     -r  rebuild the code tarball (~15 MB, seconds) before submitting: needed after editing
-#         ND_CAFMaker/, DUNE_ND_GeoEff/, sim_inputs_larbath_selected_ndfd_pairs/ or ndfd_depos/lepton_swap/
+#         ND_CAFMaker/, DUNE_ND_GeoEff/, sim_inputs_larbath_selected_ndfd_pairs/, ndfd_depos/lepton_swap/
+#         or ndfd_depos/utils/
 #     -R  rebuild the venv tarball (~1 GB, can take 20+ min on /exp): only after changing the venv
 #         Each tarball is built automatically if missing. The produce script is NOT in a tarball
 #         and is sent fresh at every submission.
@@ -34,7 +35,9 @@
 # Before the first submission:
 #   - build the venv + tarball (see README / make_venv.sh), set the output paths in the produce script
 #   - get a token:  htgettoken -a htvaultprod.fnal.gov -i dune
-# Monitor:  jobsub_q -G dune --user $USER      Logs:  jobsub_fetchlog -G dune -J <jobid>
+# Monitor:  jobsub_q -G dune --user $USER
+# Logs:     each job copies its stdout/stderr to LOG_OUTPUT (produce script, SAVE_LOGS=true) as
+#           FHC.<seed>.job.out / .job.err; otherwise jobsub_fetchlog -G dune -J <jobid>
 #
 
 REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
@@ -45,9 +48,10 @@ TARBALL=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/ndfd_code.tar.gz
 VENV_TARBALL=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/ndfd_venv.tar.gz
 INPUTS=$REPO/ndfd_depos/nd-sim-tools/inputs
 TAR_CONTENT="ND_CAFMaker DUNE_ND_GeoEff sim_inputs_larbath_selected_ndfd_pairs"
-# also in the code tarball, from outside $INPUTS: the mu -> e lepton swap (ndfd_depos/lepton_swap)
+# also in the code tarball, from outside $INPUTS (dirs of ndfd_depos): the mu -> e lepton swap and
+# utils (count_events.py, the event count summary at the end of the job)
 EXTRA_PARENT=$REPO/ndfd_depos
-CODE_EXTRA="lepton_swap"
+CODE_EXTRA="lepton_swap utils"
 VENV_CONTENT=".venv_3.9.2_ndfd_pairs"
 NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false; REBUILD=false; REBUILD_VENV=false
 # not called MAIL: login shells set MAIL to the system mailbox path
@@ -59,7 +63,7 @@ while getopts "n:p:f:c:t:v:s:l:m:e:rRdh" o; do
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; v) VENV_TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;;
     d) DRY=true ;; r) REBUILD=true ;; R) REBUILD_VENV=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
-    *) sed -n '2,38p' "$0"; exit 0 ;;
+    *) sed -n '2,41p' "$0"; exit 0 ;;
   esac
 done
 
@@ -72,15 +76,20 @@ fi
 command -v jobsub_submit >/dev/null || { echo "jobsub_submit not found (run on a dunegpvm)"; exit 1; }
 
 # prepare_tarball TARBALL REBUILD FLAG EXTRA CONTENT...: (re)build it if asked or missing, else warn if stale.
-# CONTENT: dirs in $INPUTS; EXTRA: a dir in $EXTRA_PARENT also put at the top of the tarball ("" for none)
+# CONTENT: dirs in $INPUTS; EXTRA: space-separated dirs in $EXTRA_PARENT also put at the top of the
+# tarball ("" for none)
 prepare_tarball() {
   local tarball=$1 rebuild=$2 flag=$3 extra=$4; shift 4
-  local excl=() extra_args=()
-  [ -n "$extra" ] && { excl=(--exclude=__pycache__); extra_args=(-C "$EXTRA_PARENT" "$extra"); }
+  local excl=() extra_args=() d
+  [ -n "$extra" ] && { excl=(--exclude=__pycache__); extra_args=(-C "$EXTRA_PARENT" $extra); }
   if ! $rebuild && [ ! -f "$tarball" ]; then
     echo "$tarball does not exist: building it"; rebuild=true
-  elif ! $rebuild && [ -n "$extra" ] && ! tar -tzf "$tarball" "$extra" >/dev/null 2>&1; then
-    echo "$tarball has no $extra/: rebuilding it"; rebuild=true
+  elif ! $rebuild; then
+    for d in $extra; do
+      if ! tar -tzf "$tarball" "$d" >/dev/null 2>&1; then
+        echo "$tarball has no $d/: rebuilding it"; rebuild=true; break
+      fi
+    done
   fi
   if $rebuild; then
     echo "Building $tarball from $INPUTS ($*)${extra:+ and $EXTRA_PARENT ($extra)}"
@@ -93,7 +102,7 @@ prepare_tarball() {
   else
     local newer
     newer=$( (cd "$INPUTS" && find "$@" -newer "$tarball" -type f 2>/dev/null;
-              [ -n "$extra" ] && cd "$EXTRA_PARENT" && find "$extra" -newer "$tarball" -type f ! -path '*__pycache__*' 2>/dev/null) | head -3)
+              [ -n "$extra" ] && cd "$EXTRA_PARENT" && find $extra -newer "$tarball" -type f ! -path '*__pycache__*' 2>/dev/null) | head -3)
     [ -n "$newer" ] && echo "WARNING: files changed since $tarball was made (e.g. $(echo $newer)); use $flag to rebuild"
   fi
 }
@@ -167,4 +176,7 @@ done
 echo
 $DRY && echo "Dry run: nothing submitted. Outputs would go to:" || echo "Submitted $NJOBS job(s). When they finish, the h5 files will be in:"
 echo "  $H5DIR/FHC.<seed>.ndfd_preco_pairs.h5   (seeds $seed0..$seed1)"
+LOGDIR=$(grep -E '^LOG_OUTPUT=' "$PRODUCE" | cut -d'"' -f2)
+grep -qE '^SAVE_LOGS=true' "$PRODUCE" && [ -n "$LOGDIR" ] && \
+  echo "Job logs (also for failed jobs): $LOGDIR/FHC.<seed>.job.out / .job.err"
 echo "Monitor: jobsub_q -G dune --user $USER"
