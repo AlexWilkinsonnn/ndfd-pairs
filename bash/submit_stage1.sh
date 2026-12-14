@@ -10,8 +10,11 @@
 # Expect ~0.13 selected pairs per 1e13 POT (1e15 POT/job -> ~130 pairs, ~1-2 h).
 #
 # Usage:
-#   bash submit_stage1.sh [-n NJOBS] [-p POT_PER_JOB] [-f FIRST] [-c CHUNK] [-m MAILMODE] [-e EMAIL] [-r] [-R] [-d]
+#   bash submit_stage1.sh [-n NJOBS] [-p POT_PER_JOB] [-f FIRST] [-c CHUNK] [-o OUT_PARENT_FOLDER]
+#                         [-m MAILMODE] [-e EMAIL] [-r] [-R] [-d]
 #     -n  number of jobs                       (default 3)
+#     -o  output parent folder                 (default $OUT_PARENT_FOLDER below; the jobs create
+#                                               the subfolders they write to)
 #     -p  POT per job                          (default 1e15)
 #     -f  run-number offset FIRST              (default: auto, first seed after
 #                                               the highest FHC.<seed>.*.h5 already in the output dir;
@@ -33,14 +36,17 @@
 #     -d  dry run: print the commands, do not submit
 #
 # Before the first submission:
-#   - build the venv + tarball (see README / make_venv.sh), set the output paths in the produce script
+#   - build the venv + tarball (see README / make_venv.sh), set OUT_PARENT_FOLDER below
 #   - get a token:  htgettoken -a htvaultprod.fnal.gov -i dune
 # Monitor:  jobsub_q -G dune --user $USER
-# Logs:     each job copies its stdout/stderr to LOG_OUTPUT (produce script, SAVE_LOGS=true) as
-#           FHC.<seed>.job.out / .job.err; otherwise jobsub_fetchlog -G dune -J <jobid>
+# Logs:     each job copies its stdout/stderr to $OUT_PARENT_FOLDER/logs (produce script, SAVE_LOGS=true)
+#           as FHC.<seed>.job.out / .job.err; otherwise jobsub_fetchlog -G dune -J <jobid>
 #
 
 REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
+# Output parent folder, passed to the jobs (-o to change it per submission). Each job writes to
+# subfolders: pair_allinfo_h5, logs, and genie, edep, caf, pair_root if their SAVE_* flag is on.
+OUT_PARENT_FOLDER=/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_test/FHC
 PRODUCE=$REPO/ndfd_depos/nd-sim-tools/produce_scripts/produce_edep-paramreco_larbath_transrots_tdr_lepswap.sh
 # Two tarballs: the code changes often and is small, the venv rarely changes and is ~1 GB.
 # In the job the code tarball is unpacked in $INPUT_TAR_DIR_LOCAL, the venv one in $INPUT_TAR_DIR_LOCAL_1.
@@ -58,12 +64,13 @@ NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false; REBUILD=false
 MAILMODE=error; EMAIL=lgiannes@uni-mainz.de
 
 
-while getopts "n:p:f:c:t:v:s:l:m:e:rRdh" o; do
+while getopts "n:p:f:c:t:v:s:l:m:e:o:rRdh" o; do
   case $o in
+    o) OUT_PARENT_FOLDER=$OPTARG ;;
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; v) VENV_TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;;
     d) DRY=true ;; r) REBUILD=true ;; R) REBUILD_VENV=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
-    *) sed -n '2,41p' "$0"; exit 0 ;;
+    *) sed -n '2,44p' "$0"; exit 0 ;;
   esac
 done
 
@@ -124,10 +131,12 @@ $DRY || for f in "$PRODUCE" "$TARBALL" "$VENV_TARBALL"; do [ -f "$f" ] || { echo
 # the venv must come from the second tarball: the produce script reads it from $INPUT_TAR_DIR_LOCAL_1
 grep -q 'INPUT_TAR_DIR_LOCAL_1' "$PRODUCE" || { echo "$PRODUCE does not read the venv tarball (INPUT_TAR_DIR_LOCAL_1): pull nd-sim-tools"; exit 1; }
 
-# Output dirs are hard-coded in the produce script: create them (ifdh cp does not)
-OUTDIRS=$(grep -E '^[A-Z0-9_]+(OUTPATH|OUTPUT)=' "$PRODUCE" | cut -d'"' -f2)
-H5DIR=$(grep -E '^PAIR_H5_OUTPUT=' "$PRODUCE" | cut -d'"' -f2)
-[ -n "$OUTDIRS" ] || { echo "Could not read output paths from $PRODUCE"; exit 1; }
+# Output dirs are set at the top of the produce script: create them (ifdh cp does not).
+# Outputs: the jobs get OUT_PARENT_FOLDER (jobsub -e) and create their subfolders themselves.
+# Here only the h5 subfolder is needed, for -f auto and the seed clash check.
+case $OUT_PARENT_FOLDER in /*) ;; *) echo "-o must be an absolute path"; exit 1 ;; esac
+export OUT_PARENT_FOLDER
+H5DIR=$OUT_PARENT_FOLDER/pair_allinfo_h5
 
 if [ "$FIRST" = auto ]; then
   last=$(ls "$H5DIR" 2>/dev/null | sed -n 's/^FHC\.\([0-9]*\)\..*h5$/\1/p' | sort -n | tail -1)
@@ -142,10 +151,9 @@ echo "Tarballs       : $TARBALL"
 echo "                 $VENV_TARBALL"
 echo "Jobs           : $NJOBS x $NPOT POT, FIRST=$FIRST -> seeds $seed0..$seed1"
 echo "Email          : $MAILMODE -> ${EMAIL:-$USER@fnal.gov}"
-echo "Outputs        :"; echo "$OUTDIRS" | sed 's/^/  /'
+echo "Outputs        : $OUT_PARENT_FOLDER/"
 
 if ! $DRY; then
-  mkdir -p $OUTDIRS || exit 1
   # make sure a token exists (prompts for Kerberos/vault login only if needed)
   htgettoken -q -a htvaultprod.fnal.gov -i dune || { echo "htgettoken failed"; exit 1; }
 fi
@@ -161,6 +169,7 @@ while [ $done_jobs -lt $NJOBS ]; do
        --tar_file_name=dropbox://$TARBALL --tar_file_name=dropbox://$VENV_TARBALL --use-cvmfs-dropbox
        -l '+SingularityImage="/cvmfs/singularity.opensciencegrid.org/fermilab/fnal-wn-sl7:latest"'
        --append_condor_requirements="$REQS"
+       -e OUT_PARENT_FOLDER
        file://$PRODUCE $first $NPOT)
   echo; echo ">>> $n jobs, FIRST=$first"
   if $DRY; then
@@ -176,7 +185,6 @@ done
 echo
 $DRY && echo "Dry run: nothing submitted. Outputs would go to:" || echo "Submitted $NJOBS job(s). When they finish, the h5 files will be in:"
 echo "  $H5DIR/FHC.<seed>.ndfd_preco_pairs.h5   (seeds $seed0..$seed1)"
-LOGDIR=$(grep -E '^LOG_OUTPUT=' "$PRODUCE" | cut -d'"' -f2)
-grep -qE '^SAVE_LOGS=true' "$PRODUCE" && [ -n "$LOGDIR" ] && \
-  echo "Job logs (also for failed jobs): $LOGDIR/FHC.<seed>.job.out / .job.err"
+grep -qE '^SAVE_LOGS=true' "$PRODUCE" && \
+  echo "Job logs (also for failed jobs): $OUT_PARENT_FOLDER/logs/FHC.<seed>.job.out / .job.err"
 echo "Monitor: jobsub_q -G dune --user $USER"
