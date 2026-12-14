@@ -1,6 +1,9 @@
 #!/bin/bash
 # Run INSIDE the SL7 container. Builds the python venv used by stage 1 (ndfd_depos).
-cd /exp/dune/app/users/lorenzog/ndfd-pairs/ndfd_depos/nd-sim-tools/inputs
+#   Fermilab: in the SL7 apptainer image, bash make_venv.sh
+#   NERSC:    shifter --image=fermilab/fnal-wn-sl7:latest --module=cvmfs bash make_venv.sh
+# The venv goes in ndfd_depos/nd-sim-tools/inputs of the repo this script is in.
+cd "$(dirname "$(readlink -f "$0")")/ndfd_depos/nd-sim-tools/inputs" || exit 1
 source /cvmfs/dune.opensciencegrid.org/products/dune/setup_dune.sh
 setup dunetpc v09_41_00_02 -q e20:prof   # same products the job uses -> python 3.9.2, numpy 1.20.1
 rm -rf .venv_3.9.2_ndfd_pairs
