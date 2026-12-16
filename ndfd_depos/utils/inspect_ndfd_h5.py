@@ -6,7 +6,8 @@ Usage:
   python inspect_ndfd_h5.py FILE.h5 [FILE2.h5 ...]          # summary of every file
   python inspect_ndfd_h5.py FILE.h5 --events                # + per-event table
   python inspect_ndfd_h5.py FILE.h5 --event 3               # detail of one eventID
-  python inspect_ndfd_h5.py FILE.h5 --event 3 --plot ev3.png  # + ND/FD deposit display (needs matplotlib)
+  python inspect_ndfd_h5.py FILE.h5 --event 3 --plot ev3.png  # + ND/FD deposit display (needs matplotlib),
+                                                              # vertex (vertices / fd_vertices) as a red star
   python inspect_ndfd_h5.py FILE.h5 --event 3 -i          # same display in an interactive window (zoom, pan);
                                                           # needs a display (ssh -Y on the gpvm); --plot also saves it
   python inspect_ndfd_h5.py FILE.h5 --lepton_swap [--event 3 --plot ev3.png]  # + mu -> e swapped events
@@ -39,7 +40,7 @@ import numpy as np
 
 # Datasets keyed per deposit/particle (many rows per event) vs one row per event
 PER_EVENT = ["vertices", "fd_vertices", "lepton", "nd_ehad", "fd_ehad", "fd_ehad_trim",
-             "nd_paramreco", "fd_reco", "fd_reco_trim"]
+             "nd_paramreco", "fd_reco", "fd_reco_trim", "lepton_electron", "fd_ehad_electron"]
 NUPDG = {14: "numu", -14: "numubar", 12: "nue", -12: "nuebar", 16: "nutau", -16: "nutaubar"}
 ELE = "fd_deps_electron"  # lepton-swapped FD deposits (same FD throw as fd_deps), see --lepton_swap
 
@@ -170,7 +171,7 @@ def event_detail(f, ev, plot=None, lepton_swap=False, interactive=False):
         if not (isinstance(ds, h5py.Dataset) and ds.dtype.names and "eventID" in ds.dtype.names):
             continue
         rows = ds[()][ds["eventID"] == ev]
-        if k in PER_EVENT or k in ("primaries", "nd_paramreco_part"):
+        if k in PER_EVENT or k in ("primaries", "primaries_electron", "nd_paramreco_part"):
             print(f"\n[{k}] ({len(rows)} rows)")
             for r in rows:
                 # pdg columns are stored as u4 by the writer -> reinterpret as signed
@@ -196,14 +197,28 @@ def event_detail(f, ev, plot=None, lepton_swap=False, interactive=False):
             else:
                 print(f"\n--lepton_swap: no {ELE} deposits for eventID {ev} (no {ELE} in this file?)")
         fig, axes = plt.subplots(2, len(panels), figsize=(5 * len(panels), 8), squeeze=False)
+        # interaction vertex, same frame and units (cm) as the deposits: ND (segments) from vertices,
+        # FD (fd_deps, fd_deps_trim, fd_deps_electron) from fd_vertices
+        vtx = {}
+        for name, lab in [("vertices", "ND"), ("fd_vertices", "FD")]:
+            if name in f:
+                r = f[name][()]
+                r = r[r["eventID"] == ev]
+                if len(r):
+                    vtx[lab] = r[0]
         data = {}
         for j, k in enumerate(panels):
             d = f[k][()]
             d = d[d["eventID"] == ev]
             data[k] = d
+            v = vtx.get("ND" if k == "segments" else "FD")
             for i, (a, b) in enumerate([("z", "x"), ("z", "y")]):
                 ax = axes[i, j]
                 sc = ax.scatter(d[a], d[b], c=d["dE"], s=1, cmap="viridis")
+                if v is not None:
+                    ax.scatter(v[f"{a}_vert"], v[f"{b}_vert"], marker="*", s=150, c="red", edgecolors="k",
+                               linewidths=0.6, zorder=3, label="vertex")
+                    ax.legend(fontsize=7, loc="best")
                 ax.set_xlabel(f"{a} [cm]"); ax.set_ylabel(f"{b} [cm]")
                 ax.set_title(f"{k} ({b} vs {a})" + ("" if k != ELE else ", "
                              + ("mu -> e swapped" if ev in swapped_ids(f) else "unchanged")))
