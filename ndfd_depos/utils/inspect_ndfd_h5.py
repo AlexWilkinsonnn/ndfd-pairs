@@ -17,6 +17,7 @@ change with --dists OUT.png, skip with --no-dists):
   - total deposited energy per event: ND (segments), FD (fd_deps), FD trimmed (fd_deps_trim)
   - hadronic deposited energy per event: nd_ehad, fd_ehad, fd_ehad_trim (+ true hadronic energy)
   - FD/ND ratio of hadronic deposited energy, and energy fraction removed by the FD trim
+  - per-event hadronic deposited energy, FD (fd_ehad, fd_ehad_trim) vs ND (nd_ehad)
   - true and ND-reco neutrino energy
 Note: the files have no trimmed ND quantities, only FD ones.
 
@@ -336,14 +337,16 @@ def plot_dists(acc, out, nfiles):
     hists(ax[1, 1], [("Ev", "true E_nu"), ("Ev_reco", "ND reco E_nu")], "Neutrino energy", "E_nu [GeV]")
 
     axs = ax[1, 2]
-    if "dep_segments" in a and "dep_fd_deps" in a and len(a["dep_segments"]) == len(a["dep_fd_deps"]):
-        axs.scatter(a["dep_segments"], a["dep_fd_deps"], s=6, label="FD")
-        if "dep_fd_deps_trim" in a:
-            axs.scatter(a["dep_segments"], a["dep_fd_deps_trim"], s=6, label="FD trim")
-        m = max(a["dep_segments"].max(), a["dep_fd_deps"].max())
+    nd = a.get("had_nd_ehad")
+    fds = [(k, lab) for k, lab in (("had_fd_ehad", "FD (fd_ehad)"), ("had_fd_ehad_trim", "FD trim (fd_ehad_trim)"))
+           if nd is not None and len(nd) and k in a and len(a[k]) == len(nd)]
+    if fds:
+        for k, lab in fds:
+            axs.scatter(nd, a[k], s=6, label=lab)
+        m = max([nd.max()] + [a[k].max() for k, _ in fds])
         axs.plot([0, m], [0, m], "k--", lw=0.8)
-        axs.set_title("Per-event total E_dep, FD vs ND"); axs.set_xlabel("ND E_dep [GeV]")
-        axs.set_ylabel("FD E_dep [GeV]"); axs.legend(fontsize=8)
+        axs.set_title("Per-event hadronic E_dep, FD vs ND"); axs.set_xlabel("ND E_had (nd_ehad) [GeV]")
+        axs.set_ylabel("FD E_had [GeV]"); axs.legend(fontsize=8)
     else:
         axs.set_visible(False)
 
