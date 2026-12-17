@@ -5,7 +5,7 @@ Plots from stage-1 ND-FD pair h5 files.
 Usage:
   python plot_h5.py FILE.h5 [FILE2.h5 ...] [--out kinematics_true.png] [--bins 60] [--cc-only]
 
-Plots (one figure, one panel each), all TRUE GENIE quantities from nd_paramreco (copied from the CAF),
+Figure 1 (--out), one panel each, all TRUE GENIE quantities from nd_paramreco (copied from the CAF),
 in GeV (Q2 in GeV^2):
   - E_nu                         = Ev
   - omega = E_nu - E_lep         = Ev - LepE   (for NC, LepE is the outgoing neutrino)
@@ -21,19 +21,20 @@ Two mu -> e swap choices (exact shifts, only true muon events change; see true_k
 Either way the hadronic system (visible hadrons and/or nuclear remnant) must absorb the lepton 4-momentum
 change (p_mu - p_e); how it is shared is a separate choice, not made here (these are lepton-side shifts only).
 Both are overlaid on the histograms of the variables they change.
-Figure 1 (--out) also has the same-p shifts (d_omega, d_W, -d_Q2) vs true E_mu and the relative shifts
-d_omega/omega, -d_Q2/Q2, d_W/W vs omega, Q2, W (muon events only, log-log), and the energy shift
-Delta = E_mu - E_e overlaid with the missing energy E_miss = E_nu - E_mu - sum(E_had), E_had = kinetic
-energy for nucleons and total energy for other hadrons (primaries, no leptons/nuclear remnant).
-Figure 2 (<out>_swapE.png), same-E swap: dp = |p_e| - |p_mu| and |d|q||, |dW|, |dQ2| vs E_mu; relative
+Figures 2 and 3, one per swap choice, same 5-panel layout (muon events only, log-log):
+Figure 2 (<out>_swapSameP.png), same-p swap: d_omega, d_W, -d_Q2 vs true E_mu; relative d_omega/omega,
+-d_Q2/Q2, d_W/W vs omega, Q2, W; and the energy shift Delta = E_mu - E_e overlaid with the missing energy
+E_miss = E_nu - E_mu - sum(E_had), E_had = kinetic energy for nucleons and total energy for other hadrons
+(primaries, no leptons/nuclear remnant).
+Figure 3 (<out>_swapSameE.png), same-E swap: dp = |p_e| - |p_mu| and |d|q||, |dW|, |dQ2| vs E_mu; relative
 |d|q||/|q|, |dQ2|/Q2, |dW|/W; and |dp| overlaid with the target-nucleon (Fermi) momentum proxy
 |p_miss| = |sum of final-state hadron momenta (primaries, no leptons/nuclear remnant) - q|.
 Lepton-swap files (with a lepton_electron dataset, i.e. from the ..._lepswap.sh produce script): the ACTUAL
 swap (dash-dot), i.e. omega, |q|, Q2, W recomputed with the electron of lepton_electron instead of the muon of
 lepton (neutrino from nd_paramreco), overlaid on the histograms. The actual shifts are also drawn next to the
 predicted ones (crosses in the shift-vs-E_mu and relative-shift panels, dash-dot in the E_miss / p_miss panel),
-in the figure of the swap choice the electrons were made with (figure 1 for same p, figure 2 for same E;
-the choice is inferred from E_e vs E_mu, see below). Figure 3 (<out>_actual.png) compares, per
+in the figure of the swap choice the electrons were made with (figure 2 for same p, figure 3 for same E;
+the choice is inferred from E_e vs E_mu, see below). Figure 4 (<out>_actual.png) compares, per
 variable, the actual shifts with the two mathematical ones (top), and actual - mathematical for the swap
 choice the electrons were made with (bottom, inferred from E_e vs E_mu; should be ~0, float32 noise).
 CC and NC are drawn separately (unless --cc-only); the muon panels only contain true muon-flavour CC.
@@ -536,13 +537,12 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     general_masks = [("CC", is_cc)] if cc_only else [("CC", is_cc), ("NC", ~is_cc)]
     muon_masks = [(r"$\mu^-$", pdg == 13), (r"$\mu^+$", pdg == -13)]
 
-    # --- figure 1: kinematics with both swaps overlaid + same-p swap shifts
+    stem, dot, ext = out.rpartition(".")
+    out_tag = lambda tag: f"{stem}_{tag}.{ext}" if dot else f"{out}_{tag}"
+
+    # --- figure 1: kinematics with both swaps (and the actual one) overlaid
     ncols = 4
-    miss = missing_kinematics(files)
-    sel_had = is_mu & (miss[2] > 0) if miss is not None else None
-    is_qe = paramreco["mode"] == GENIE_MODE_QE
-    n_panels = len(PANELS) + 1 + len(REL_PANELS["p"]) + 1  # + shifts vs E_mu + relative shifts + E_miss
-    nrows = int(np.ceil(n_panels / ncols))
+    nrows = int(np.ceil(len(PANELS) / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 3.8 * nrows))
     axes = axes.ravel()
     for ax, (key, xlabel, muon_only) in zip(axes, PANELS):
@@ -550,22 +550,8 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
         if kin_act is not None and key in ACTUAL_KEYS:
             shifted.append((kin_act[key], *ACTUAL_STYLE))
         hist_panel(ax, kin[key], muon_masks if muon_only else general_masks, bins, xlabel, shifted)
-    shift_panel(axes[len(PANELS)], shift_series(kin, kin_sw["p"], "p"), e_mu, is_mu, "p",
-                shift_series(kin, kin_act, "p") if act["p"] else None)
-    for ax, (key, xlabel, ylabel, sign) in zip(axes[len(PANELS) + 1:], REL_PANELS["p"]):
-        rel_shift_panel(ax, kin[key], kin_sw["p"][key], is_mu, xlabel, ylabel, sign,
-                        kin_act[key] if act["p"] else None)
-    ax_e = axes[n_panels - 1]
-    if miss is None:
-        ax_e.text(0.5, 0.5, "no primaries dataset", ha="center", va="center", transform=ax_e.transAxes)
-    else:
-        missing_panel(ax_e, miss[1], delta, sel_had, is_qe, bins,
-                      r"$E_{miss}$", r"$\Delta E = E_\mu - E_e$, swap at same $\vec p_\ell$", "energy [MeV]",
-                      r"$E_{miss} = E_\nu - E_\mu - \sum E_{had}$ ($E_{had} = T$ for p, n; $E$ otherwise)",
-                      lep_act["delta"] if act["p"] else None)
-    for ax in axes[n_panels:]:
+    for ax in axes[len(PANELS):]:
         ax.axis("off")
-
     n_nan_w = np.sum(~np.isfinite(kin["W"]))
     fig.suptitle(f"True kinematics from nd_paramreco ({len(is_cc)} events, {is_mu.sum()} with a muon)")
     fig.tight_layout()
@@ -574,33 +560,51 @@ def plot_kinematics(paramreco, out, bins, cc_only, files):
     if n_nan_w:
         print(f"note: {n_nan_w} events with non-finite W (sqrt of negative W^2) not plotted")
 
-    # --- figure 2: same-E swap shifts + Fermi momentum comparison
-    fig, axes = plt.subplots(2, 3, figsize=(4.8 * 3, 3.9 * 2))
-    axes = axes.ravel()
-    shift_panel(axes[0], shift_series(kin, kin_sw["E"], "E", dp), e_mu, is_mu, "E",
-                shift_series(kin, kin_act, "E", lep_act["dp"]) if act["E"] else None)
-    for ax, (key, xlabel, ylabel, sign) in zip(axes[1:4], REL_PANELS["E"]):
-        rel_shift_panel(ax, kin[key], kin_sw["E"][key], is_mu, xlabel, ylabel, sign,
-                        kin_act[key] if act["E"] else None)
-    if miss is None:
-        axes[4].text(0.5, 0.5, "no primaries dataset", ha="center", va="center", transform=axes[4].transAxes)
-    else:
-        missing_panel(axes[4], np.linalg.norm(miss[0], axis=0), dp, sel_had, is_qe, bins,
-                      r"$|\vec p_{miss}|$", r"$\delta p = |\vec p_e| - |\vec p_\mu|$, swap at same $E_\ell$",
-                      "momentum [MeV/c]", r"$\vec p_{miss} = \sum \vec p_{had} - \vec q$",
-                      lep_act["dp"] if act["E"] else None)
-    axes[5].axis("off")
-    fig.suptitle(r"$\mu\to e$ swap at the same lepton energy ($\omega$ unchanged, $\vec q$ changes by "
-                 r"$-\delta p\,\hat p_\ell$)")
-    fig.tight_layout()
-    stem, dot, ext = out.rpartition(".")
-    out_e = f"{stem}_swapE.{ext}" if dot else f"{out}_swapE"
-    fig.savefig(out_e, dpi=150)
-    print(f"saved {out_e}")
+    # --- figures 2 and 3, one per swap choice, same layout: shifts vs E_mu, relative shifts, and the lepton
+    # change vs the missing quantity it competes with (same p: Delta vs E_miss; same E: dp vs |p_miss|)
+    miss = missing_kinematics(files)
+    sel_had = is_mu & (miss[2] > 0) if miss is not None else None
+    is_qe = paramreco["mode"] == GENIE_MODE_QE
+    swap_figs = {
+        "p": dict(
+            tag="swapSameP", series_extra=None, lep_shift=delta, lep_key="delta",
+            miss=(lambda m: m[1]),
+            labels=(r"$E_{miss}$", r"$\Delta E = E_\mu - E_e$, swap at same $\vec p_\ell$", "energy [MeV]",
+                    r"$E_{miss} = E_\nu - E_\mu - \sum E_{had}$ ($E_{had} = T$ for p, n; $E$ otherwise)"),
+            title=r"$\mu\to e$ swap at the same lepton momentum ($\vec q$ unchanged, $\omega$ changes by "
+                  r"$+\Delta E$)"),
+        "E": dict(
+            tag="swapSameE", series_extra=dp, lep_shift=dp, lep_key="dp",
+            miss=(lambda m: np.linalg.norm(m[0], axis=0)),
+            labels=(r"$|\vec p_{miss}|$", r"$\delta p = |\vec p_e| - |\vec p_\mu|$, swap at same $E_\ell$",
+                    "momentum [MeV/c]", r"$\vec p_{miss} = \sum \vec p_{had} - \vec q$"),
+            title=r"$\mu\to e$ swap at the same lepton energy ($\omega$ unchanged, $\vec q$ changes by "
+                  r"$-\delta p\,\hat p_\ell$)"),
+    }
+    for s, c in swap_figs.items():
+        fig, axes = plt.subplots(2, 3, figsize=(4.8 * 3, 3.9 * 2))
+        axes = axes.ravel()
+        actual_series = None
+        if act[s]:
+            actual_series = shift_series(kin, kin_act, s, lep_act["dp"] if s == "E" else None)
+        shift_panel(axes[0], shift_series(kin, kin_sw[s], s, c["series_extra"]), e_mu, is_mu, s, actual_series)
+        for ax, (key, xlabel, ylabel, sign) in zip(axes[1:4], REL_PANELS[s]):
+            rel_shift_panel(ax, kin[key], kin_sw[s][key], is_mu, xlabel, ylabel, sign,
+                            kin_act[key] if act[s] else None)
+        if miss is None:
+            axes[4].text(0.5, 0.5, "no primaries dataset", ha="center", va="center", transform=axes[4].transAxes)
+        else:
+            missing_panel(axes[4], c["miss"](miss), c["lep_shift"], sel_had, is_qe, bins, *c["labels"],
+                          lep_act[c["lep_key"]] if act[s] else None)
+        axes[5].axis("off")
+        fig.suptitle(c["title"])
+        fig.tight_layout()
+        fig.savefig(out_tag(c["tag"]), dpi=150)
+        print(f"saved {out_tag(c['tag'])}")
 
-    # --- figure 3: actual swap (lepton_electron) vs the mathematical shifts
+    # --- figure 4: actual swap (lepton_electron) vs the mathematical shifts
     if kin_act is not None:
-        plot_actual(kin, kin_sw, kin_act, conserve, is_mu, bins, f"{stem}_actual.{ext}" if dot else f"{out}_actual")
+        plot_actual(kin, kin_sw, kin_act, conserve, is_mu, bins, out_tag("actual"))
 
 
 def main():
