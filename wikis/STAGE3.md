@@ -1,8 +1,8 @@
 # Stage 3: FD detector simulation and reconstruction
 
-Stage 3 takes the stage-1 h5 files (`FHC.<seed>.ndfd_preco_pairs.h5`, see [STAGE1.md](STAGE1.md)), simulates the FD detector response, runs the FD reconstruction and **writes the results back into the same h5 files**. Code and full instructions: `fd_detsim_reco/` and the "TDR Pairs" section of `fd_detsim_reco/README.md`.
+Stage 3 takes the stage-1 h5 files (`FHC.<seed>.ndfd_preco_pairs.h5`, see [STAGE1.md](STAGE1.md)), simulates the FD detector response, runs the FD reconstruction and **writes the results into copies of those h5 files** (the stage-1 files are not modified). Code and full instructions: `fd_detsim_reco/` and the "TDR Pairs" section of `fd_detsim_reco/README.md`.
 
-Status: not run yet. This page summarises the README; it has not been checked against the stage-3 code.
+Status: built and tarred, submission script ready (`bash/submit_stage3.sh`); not run on the grid yet.
 
 ## Why not stage 2
 
@@ -53,12 +53,48 @@ The merged file then holds the full (ND paramreco ↔ FD reco) pairs.
 
 A raw stage-1 h5 does not work with it.
 
-## To do before running
+## Builds and tarballs (done)
 
-1. Build the two larsoft areas under `fd_detsim_reco/` (duneextrapolation and dunetpc `AddEtrim`), following `fd_detsim_reco/README.md`.
-2. Make a job tarball for each and put it in `/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/`.
-3. Set the output paths in the two job scripts.
-4. Submit 3A with `-N` = number of stage-1 h5 files. When it is done, submit 3B on the 3A outputs. README resources for ~300 events/file:
-   - 3A: 30 GB disk, 6 GB memory, 2 h
-   - 3B: 30 GB disk, 6 GB memory, 12 h
-5. Wishlist: a `submit_stage3.sh` like `submit_stage1.sh`. The README gives only very long raw `jobsub_submit` commands.
+| Step | Build script (run in the SL7 dev container) | Area in `fd_detsim_reco/` | Tarball in `/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/` |
+|---|---|---|---|
+| 3A | `fd_detsim_reco/build_dx.sh` | `larsoft_area_duneextrapolation` (v09_78_03 e20:prof) | `jobdata_duneextrapolation.tar.gz` (868 MB) |
+| 3B | `fd_detsim_reco/build_tpc.sh` | `larsoft_area_dunetpc` (v07_06_02 e17:prof, + `lib64`) | `jobdata_dunetpc.tar.gz` (2.05 GB) |
+
+The tarballs are made with the `tar` commands of `fd_detsim_reco/README.md`. Rebuild a tarball only after changing that larsoft area: the job script is not in the tarballs.
+
+## Submitting: `bash/submit_stage3.sh`
+
+Run on a dunegpvm. For each stage-1 h5 file it runs a chain of two grid jobs, both using `fd_detsim_reco/jobs/stage3_job.sh`. The script has the steps of the two original job scripts above, with:
+
+- the input file and the output folder as arguments;
+- every `lar` and `ifdh cp` checked;
+- logs saved for every job.
+
+The chains are grouped in HTCondor **DAGs**, 200 files per DAG by default. In a DAG, 3B of a file starts only when 3A of that file has succeeded. A failed 3A blocks only its own 3B, and the other files go on.
+
+Outputs (under `OUT`, by default `/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall`, next to the stage-1 `pair_allinfo_h5/`):
+
+- `pair_fdreco_h5/FHC.<seed>.ndfd_preco_pairs_fdreco.h5`: final file, the stage-1 content plus the SimChannels and `fd_reco`, `fd_reco_trim`.
+- `pair_fdsimchannels_h5/FHC.<seed>.ndfd_preco_pairs_fdsimchannels.h5`: 3A output. 3B deletes it when it succeeds.
+- `stage3_logs/FHC.<seed>.ndfd_preco_pairs.3a|3b.job.out|err`: job logs, also for failed jobs, but not for jobs killed by the batch system.
+
+```bash
+bash bash/submit_stage3.sh -h                 # options
+bash bash/submit_stage3.sh -d -n 3            # dry run: write the DAG for 3 files, print the command
+bash bash/submit_stage3.sh -n 5 -o <test OUT> -i <folder with stage-1 h5>   # small test
+bash bash/submit_stage3.sh -x 100             # everything; at most 100 jobs per DAG in the queue
+```
+
+Rerunning the same command submits only what is missing:
+
+- files with a final output are skipped;
+- files with only a 3A output get 3B alone.
+
+Don't rerun while DAGs of an earlier submission are still in the queue (check with `jobsub_q`), or their files are submitted twice.
+
+Resources per job (`-A` for 3A, `-B` for 3B, as `lifetime,disk,memory`):
+
+- 3A: default `4h,30GB,6000MB`.
+- 3B: default `12h,30GB,6000MB`.
+
+These come from the README figures for ~300 events/file; the stage-1 files have about 130. Set them from the step timestamps in the logs of the first test.

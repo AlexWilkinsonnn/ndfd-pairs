@@ -1,0 +1,193 @@
+#!/bin/bash
+# Submit stage 3 (FD SimChannels + FD detsim/reco) for every ND-FD pair h5 in a folder, as HTCondor DAGs.
+# Run on a dunegpvm. For each input file FHC.<seed>.ndfd_preco_pairs.h5 a DAG chain runs
+#   3a  fd_detsim_reco/jobs/stage3_job.sh 3a OUT <input>      (duneextrapolation: SimChannels)
+#   3b  fd_detsim_reco/jobs/stage3_job.sh 3b OUT <3a output>  (dunetpc: detsim + reco)
+# and 3b starts only if 3a succeeded. Files are grouped CHUNK per DAG (one jobsub_submit per DAG);
+# chains are independent, so a failure blocks only that file's 3b.
+#
+# Outputs, in OUT:
+#   pair_fdsimchannels_h5/<name>_fdsimchannels.h5   3a output, deleted by 3b when it succeeds
+#   pair_fdreco_h5/<name>_fdreco.h5                 final output
+#   stage3_logs/<name>.3a|3b.job.out|err             job logs (also for failed jobs)
+# Rerunning the same command submits only what is missing: files with a final output are skipped,
+# files with only a 3a output get 3b alone. Do not rerun while DAGs of an earlier submission are still
+# running (their files would be submitted twice): check with jobsub_q first.
+#
+# Usage: bash bash/submit_stage3.sh [options]
+#   -o OUT    output parent folder (default: the stage-1 production folder, see OUT below)
+#   -i DIR    input folder with the stage-1 h5 files (default: OUT/pair_allinfo_h5)
+#   -n N      submit at most N files (default: all)
+#   -c N      files per DAG (default 200)
+#   -x N      at most N jobs of each DAG in the queue at once (jobsub --maxConcurrent; default: no limit)
+#   -A L,D,M  3a lifetime,disk,memory (default 4h,30GB,6000MB)
+#   -B L,D,M  3b lifetime,disk,memory (default 12h,30GB,6000MB)
+#   -m MODE   mail: never, error (default) or always
+#   -e ADDR   email address (default below; "" for the jobsub default, $USER@fnal.gov)
+#   -d        dry run: write the DAG files and print the jobsub_submit commands, submit nothing
+#   -h        this help
+#
+# Examples:
+#   bash bash/submit_stage3.sh -d -n 3                  # look at the DAG for 3 files
+#   bash bash/submit_stage3.sh -n 5 -o /pnfs/dune/scratch/users/lorenzog/stage3_test \
+#        -i /pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall/pair_allinfo_h5
+#   bash bash/submit_stage3.sh -x 100                   # everything, at most 100 jobs per DAG queued
+#
+
+REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
+JOB=$REPO/fd_detsim_reco/jobs/stage3_job.sh
+OUT=/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall
+INDIR=""
+# Built with fd_detsim_reco/build_dx.sh and build_tpc.sh, tarred as in fd_detsim_reco/README.md.
+# Order matters: the job reads the first from $INPUT_TAR_DIR_LOCAL (3a), the second from
+# $INPUT_TAR_DIR_LOCAL_1 (3b).
+TAR_DX=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/jobdata_duneextrapolation.tar.gz
+TAR_TPC=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/jobdata_dunetpc.tar.gz
+DAGDIR=/exp/dune/data/users/lorenzog/stage3_dags/$(date +%Y%m%d_%H%M%S)
+NMAX=0; CHUNK=200; MAXCONC=""; RES_A=4h,30GB,6000MB; RES_B=12h,30GB,6000MB; DRY=false
+# not called MAIL: login shells set MAIL to the system mailbox path
+MAILMODE=error; EMAIL=lgiannes@uni-mainz.de
+
+while getopts "o:i:n:c:x:A:B:m:e:dh" o; do
+  case $o in
+    o) OUT=$OPTARG ;; i) INDIR=$OPTARG ;; n) NMAX=$OPTARG ;; c) CHUNK=$OPTARG ;; x) MAXCONC=$OPTARG ;;
+    A) RES_A=$OPTARG ;; B) RES_B=$OPTARG ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;; d) DRY=true ;;
+    *) sed -n '2,35p' "$0"; exit 0 ;;
+  esac
+done
+
+# jobsub_lite needs the login environment (JOBSUB_DROPBOX_SERVER_LIST etc.);
+# without it the tarball upload fails with NoPublisherHandlerServerError.
+if [ -z "$JOBSUB_DROPBOX_SERVER_LIST" ] && [ -z "$_SUBMIT_STAGE3_RELOGIN" ]; then
+  export _SUBMIT_STAGE3_RELOGIN=1
+  exec bash -l "$0" "$@"
+fi
+command -v jobsub_submit >/dev/null || { echo "jobsub_submit not found (run on a dunegpvm)"; exit 1; }
+
+case $OUT in /*) ;; *) echo "-o must be an absolute path"; exit 1 ;; esac
+OUT=${OUT%/}
+INDIR=${INDIR:-$OUT/pair_allinfo_h5}
+SC_DIR=$OUT/pair_fdsimchannels_h5
+RECO_DIR=$OUT/pair_fdreco_h5
+LOG_DIR=$OUT/stage3_logs
+[[ "$NMAX" =~ ^[0-9]+$ ]] && [[ "$CHUNK" =~ ^[1-9][0-9]*$ ]] || { echo "-n and -c must be integers"; exit 1; }
+[ -z "$MAXCONC" ] || [[ "$MAXCONC" =~ ^[1-9][0-9]*$ ]] || { echo "-x must be a positive integer"; exit 1; }
+
+# resources L,D,M -> jobsub options for one DAG node
+node_opts() {
+  local l d m
+  IFS=, read -r l d m <<< "$1"
+  [ -n "$l" ] && [ -n "$d" ] && [ -n "$m" ] || { echo "bad resources '$1' (want lifetime,disk,memory)" >&2; exit 1; }
+  echo "--expected-lifetime=$l --disk=$d --memory=$m --cpu=1"
+}
+OPTS_A=$(node_opts "$RES_A") || exit 1
+OPTS_B=$(node_opts "$RES_B") || exit 1
+
+case $MAILMODE in
+  never)  MAIL_OPTS=(--mail_never) ;;
+  error)  MAIL_OPTS=(--mail_on_error) ;;
+  always) MAIL_OPTS=(--mail_always) ;;
+  *) echo "-m must be never, error or always"; exit 1 ;;
+esac
+if [ -n "$EMAIL" ]; then
+  [[ "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || { echo "Bad email address: $EMAIL"; exit 1; }
+  MAIL_OPTS+=(--email-to "$EMAIL")
+fi
+
+for f in "$JOB" "$TAR_DX" "$TAR_TPC"; do [ -f "$f" ] || { echo "Missing: $f"; exit 1; }; done
+[ -d "$INDIR" ] || { echo "Input folder not found: $INDIR"; exit 1; }
+
+# What is already done: final outputs and 3a outputs, by name (FHC.<seed>.ndfd_preco_pairs)
+declare -A HAVE_RECO HAVE_SC
+while read -r f; do [ -n "$f" ] && HAVE_RECO[${f%_fdreco.h5}]=1; done < <(ls "$RECO_DIR" 2>/dev/null | grep '_fdreco\.h5$')
+while read -r f; do [ -n "$f" ] && HAVE_SC[${f%_fdsimchannels.h5}]=1; done < <(ls "$SC_DIR" 2>/dev/null | grep '_fdsimchannels\.h5$')
+
+# To do: "a <name>" = 3a then 3b, "b <name>" = 3b only
+TODO=(); n_in=0; n_done=0; n_b=0
+while read -r f; do
+  [ -n "$f" ] || continue
+  n_in=$((n_in + 1))
+  name=${f%.h5}
+  if [ -n "${HAVE_RECO[$name]}" ]; then n_done=$((n_done + 1)); continue; fi
+  [ "$NMAX" -gt 0 ] && [ ${#TODO[@]} -ge "$NMAX" ] && continue
+  if [ -n "${HAVE_SC[$name]}" ]; then TODO+=("b $name"); n_b=$((n_b + 1)); else TODO+=("a $name"); fi
+done < <(ls "$INDIR" | grep '\.h5$' | sort -V)
+NTODO=${#TODO[@]}
+NDAGS=$(( (NTODO + CHUNK - 1) / CHUNK ))
+
+echo "Job script     : $JOB"
+echo "Tarballs       : $TAR_DX  (3a)"
+echo "                 $TAR_TPC  (3b)"
+echo "Input          : $INDIR  ($n_in h5 files, $n_done already done)"
+echo "To submit      : $NTODO files ($((NTODO - n_b)) 3a+3b, $n_b 3b only) in $NDAGS DAG(s) of up to $CHUNK"
+echo "Resources      : 3a $OPTS_A"
+echo "                 3b $OPTS_B"
+echo "Max queued/DAG : ${MAXCONC:-no limit}"
+echo "Email          : $MAILMODE -> ${EMAIL:-$USER@fnal.gov}"
+echo "Outputs        : $RECO_DIR/<name>_fdreco.h5"
+echo "DAG files      : $DAGDIR/"
+[ "$NTODO" -gt 0 ] || { echo "Nothing to submit."; exit 0; }
+
+if ! $DRY; then
+  # the jobs copy into these folders (ifdh cp does not create them)
+  mkdir -p "$SC_DIR" "$RECO_DIR" "$LOG_DIR" || { echo "Could not create the output folders in $OUT"; exit 1; }
+  # make sure a token exists (prompts for Kerberos/vault login only if needed)
+  htgettoken -q -a htvaultprod.fnal.gov -i dune || { echo "htgettoken failed"; exit 1; }
+fi
+mkdir -p "$DAGDIR" || exit 1
+
+# DAG file (dagNabbit format, see /opt/jobsub_lite/lib/dagnabbit.py): a <parallel> block of independent
+# per-file chains, <serial> 3a -> 3b, or a lone 3b line when 3a is already done. The tarballs are given once
+# on the jobsub_submit command line and inherited by every node: on a node line they would be re-hashed
+# (2 GB) for each node. Lines must not end with a bare number (dagnabbit would replace it).
+write_dag() {
+  local dag=$1 first=$2 last=$3 i kind name
+  {
+    echo "<parallel>"
+    for ((i = first; i < last; i++)); do
+      read -r kind name <<< "${TODO[$i]}"
+      if [ "$kind" = a ]; then
+        echo "<serial>"
+        echo "jobsub $OPTS_A file://$JOB 3a $OUT $INDIR/$name.h5"
+        echo "jobsub $OPTS_B file://$JOB 3b $OUT $SC_DIR/${name}_fdsimchannels.h5"
+        echo "</serial>"
+      else
+        echo "jobsub $OPTS_B file://$JOB 3b $OUT $SC_DIR/${name}_fdsimchannels.h5"
+      fi
+    done
+    echo "</parallel>"
+  } > "$dag"
+}
+
+REQS='(TARGET.HAS_Singularity==true&&TARGET.HAS_CVMFS_dune_opensciencegrid_org==true&&TARGET.HAS_CVMFS_larsoft_opensciencegrid_org==true&&TARGET.CVMFS_dune_opensciencegrid_org_REVISION>=1105&&TARGET.HAS_CVMFS_fifeuser1_opensciencegrid_org==true&&TARGET.HAS_CVMFS_fifeuser2_opensciencegrid_org==true&&TARGET.HAS_CVMFS_fifeuser3_opensciencegrid_org==true&&TARGET.HAS_CVMFS_fifeuser4_opensciencegrid_org==true&&TARGET.HAS_CVMFS_dune_osgstorage_org==true)'
+CONC_OPTS=(); [ -n "$MAXCONC" ] && CONC_OPTS=(--maxConcurrent "$MAXCONC")
+
+for ((k = 0; k < NDAGS; k++)); do
+  first=$((k * CHUNK)); last=$((first + CHUNK)); [ $last -gt $NTODO ] && last=$NTODO
+  dag=$DAGDIR/dag_$(printf %03d $k).xml
+  write_dag "$dag" $first $last
+  cmd=(jobsub_submit -G dune "${MAIL_OPTS[@]}" "${CONC_OPTS[@]}"
+       --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC,OFFSITE
+       --tar_file_name=dropbox://$TAR_DX --tar_file_name=dropbox://$TAR_TPC --use-cvmfs-dropbox
+       -l '+SingularityImage="/cvmfs/singularity.opensciencegrid.org/fermilab/fnal-wn-sl7:latest"'
+       --append_condor_requirements="$REQS"
+       --dag file://$dag)
+  echo; echo ">>> DAG $((k + 1))/$NDAGS: files $((first + 1))-$last -> $dag"
+  if $DRY; then
+    printf '%q ' "${cmd[@]}"; echo
+  else
+    # filter the harmless OpenTelemetry tracing noise jobsub_lite prints
+    "${cmd[@]}" 2>&1 | grep -v -E "otel|opentelemetry|tracing|collector"
+    [ ${PIPESTATUS[0]} -eq 0 ] || { echo "jobsub_submit failed (DAG $dag); stopping. Rerun to submit the rest."; exit 1; }
+  fi
+done
+
+echo
+if $DRY; then
+  echo "Dry run: nothing submitted. DAG files are in $DAGDIR (e.g. less $DAGDIR/dag_000.xml)"
+else
+  echo "Submitted $NTODO file(s) in $NDAGS DAG(s). Final outputs: $RECO_DIR/<name>_fdreco.h5"
+  echo "Job logs (also for failed jobs): $LOG_DIR/<name>.3a|3b.job.out / .job.err"
+  echo "Monitor: jobsub_q -G dune --user $USER   (each DAG shows as a dagman job plus its nodes)"
+  echo "Rerun the same command later to resubmit only the files without a final output."
+fi

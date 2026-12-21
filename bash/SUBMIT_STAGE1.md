@@ -1,6 +1,7 @@
 # Submitting stage 1 jobs (`submit_stage1.sh`)
 
 How to run stage 1 on the grid. For what each job does, see [STAGE1.md](../wikis/STAGE1.md).
+To run it at NERSC instead, see [Running at NERSC](#running-at-nersc-submit_stage1_nerscsh) at the end.
 
 ## Before submitting (on a dunegpvm)
 
@@ -28,6 +29,8 @@ bash bash/submit_stage1.sh -h                       # all options
 | `-f` | run-number offset; seed = 1000000 + FIRST + PROCESS | auto: after the highest seed already in the output dir |
 | `-o` | output parent folder (passed to the jobs, which create the subfolders) | `OUT_PARENT_FOLDER` at the top of `submit_stage1.sh` |
 | `-l` | expected job lifetime | 6h |
+| `-D` | disk request per job | 60GB |
+| `-M` | memory request per job | 3000MB |
 | `-r` | rebuild the code tarball | |
 | `-R` | rebuild the venv tarball | |
 | `-m` / `-e` | mail mode (`never`, `error`, `always`) / address | `error` / your address |
@@ -139,3 +142,37 @@ git add ndfd_depos/nd-sim-tools && git commit
 ```
 
 Otherwise `git submodule status` shows `+` on the cluster.
+
+## Running at NERSC (`submit_stage1_nersc.sh`)
+
+The same jobs run on Perlmutter: same produce script, seeds and output file names. They run as a Slurm job array, one seed per array task, inside the same SL7 image (shifter) with the CVMFS software.
+
+One-time setup, on a Perlmutter login node:
+
+```bash
+git clone -b lepton_swap git@github.com:AlexWilkinsonnn/ndfd-pairs.git
+cd ndfd-pairs
+git submodule update --init ndfd_depos/nd-sim-tools   # stage 1 needs only this submodule
+git -C ndfd_depos/nd-sim-tools checkout lepton_swap
+shifter --image=fermilab/fnal-wn-sl7:latest --module=cvmfs bash make_venv.sh
+```
+
+Submit (`bash bash/submit_stage1_nersc.sh -h` lists all options):
+
+```bash
+bash bash/submit_stage1_nersc.sh -n 200 -p 1e15                          # account dune, QOS shared
+bash bash/submit_stage1_nersc.sh -n 1 -p 1e14 -q debug -t 00:30:00 -o $SCRATCH/ndfd_pairs_test/FHC   # quick test
+```
+
+What differs from Fermilab:
+
+| | Fermilab | NERSC |
+|---|---|---|
+| Batch system | jobsub_lite (HTCondor) | Slurm array (`squeue --me`, `sacct -j <id>`, `scancel <id>`) |
+| Container | apptainer, SL7 image from CVMFS | shifter, `fermilab/fnal-wn-sl7:latest` |
+| Code + venv | tarballs, rebuilt with `-r` / `-R` | copied to `$SCRATCH/ndfd_pairs_jobarea` at every submission (code in a new folder each time, venv synced) |
+| Outputs | `/pnfs/...` (`-o`) | `$SCRATCH/ndfd_pairs/FHC` (`-o`); **purged after 8 weeks without access** |
+| Resources | 1 CPU, 3000 MB | 1 core (2 hyperthreads), 3.5 GB, charged per core in QOS `shared` |
+| Logs | `<out>/logs` | `<out>/logs`, and the Slurm log of each task in `<out>/slurm` (also for tasks killed at the wall time) |
+
+Each task runs `stage1_nersc_job.sh`, which sets the variables jobsub sets on the grid (`PROCESS`, `INPUT_TAR_DIR_LOCAL`, `_CONDOR_JOB_IWD`), so the produce script runs unchanged. Its work dir in `$SCRATCH/ndfd_pairs_jobarea/work` is deleted when the task succeeds and kept when it fails.

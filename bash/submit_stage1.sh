@@ -11,7 +11,7 @@
 #
 # Usage:
 #   bash submit_stage1.sh [-n NJOBS] [-p POT_PER_JOB] [-f FIRST] [-c CHUNK] [-o OUT_PARENT_FOLDER]
-#                         [-m MAILMODE] [-e EMAIL] [-r] [-R] [-d]
+#                         [-l LIFETIME] [-D DISK] [-M MEMORY] [-m MAILMODE] [-e EMAIL] [-r] [-R] [-d]
 #     -n  number of jobs                       (default 3)
 #     -o  output parent folder                 (default $OUT_PARENT_FOLDER below; the jobs create
 #                                               the subfolders they write to)
@@ -24,6 +24,8 @@
 #     -v  venv tarball                         (default $VENV_TARBALL below)
 #     -s  produce script                       (default $PRODUCE below)
 #     -l  expected lifetime                    (default 6h)
+#     -D  disk request                         (default 60GB)
+#     -M  memory request                       (default 3000MB)
 #     -r  rebuild the code tarball (~15 MB, seconds) before submitting: needed after editing
 #         ND_CAFMaker/, DUNE_ND_GeoEff/, sim_inputs_larbath_selected_ndfd_pairs/, ndfd_depos/lepton_swap/
 #         or ndfd_depos/utils/
@@ -59,18 +61,19 @@ TAR_CONTENT="ND_CAFMaker DUNE_ND_GeoEff sim_inputs_larbath_selected_ndfd_pairs"
 EXTRA_PARENT=$REPO/ndfd_depos
 CODE_EXTRA="lepton_swap utils"
 VENV_CONTENT=".venv_3.9.2_ndfd_pairs"
-NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DRY=false; REBUILD=false; REBUILD_VENV=false
+NJOBS=3; NPOT=1e15; FIRST=auto; CHUNK=200; LIFETIME=6h; DISK=60GB; MEMORY=3000MB; DRY=false; REBUILD=false; REBUILD_VENV=false
 # not called MAIL: login shells set MAIL to the system mailbox path
 MAILMODE=error; EMAIL=lgiannes@uni-mainz.de
 
 
-while getopts "n:p:f:c:t:v:s:l:m:e:o:rRdh" o; do
+while getopts "n:p:f:c:t:v:s:l:D:M:m:e:o:rRdh" o; do
   case $o in
     o) OUT_PARENT_FOLDER=$OPTARG ;;
     n) NJOBS=$OPTARG ;; p) NPOT=$OPTARG ;; f) FIRST=$OPTARG ;; c) CHUNK=$OPTARG ;;
     t) TARBALL=$OPTARG ;; v) VENV_TARBALL=$OPTARG ;; s) PRODUCE=$OPTARG ;; l) LIFETIME=$OPTARG ;;
+    D) DISK=$OPTARG ;; M) MEMORY=$OPTARG ;;
     d) DRY=true ;; r) REBUILD=true ;; R) REBUILD_VENV=true ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;;
-    *) sed -n '2,44p' "$0"; exit 0 ;;
+    *) sed -n '2,46p' "$0"; exit 0 ;;
   esac
 done
 
@@ -150,6 +153,7 @@ echo "Produce script : $PRODUCE"
 echo "Tarballs       : $TARBALL"
 echo "                 $VENV_TARBALL"
 echo "Jobs           : $NJOBS x $NPOT POT, FIRST=$FIRST -> seeds $seed0..$seed1"
+echo "Resources/job  : lifetime $LIFETIME, disk $DISK, memory $MEMORY"
 echo "Email          : $MAILMODE -> ${EMAIL:-$USER@fnal.gov}"
 echo "Outputs        : $OUT_PARENT_FOLDER/"
 
@@ -164,7 +168,7 @@ done_jobs=0
 while [ $done_jobs -lt $NJOBS ]; do
   n=$(( NJOBS - done_jobs < CHUNK ? NJOBS - done_jobs : CHUNK ))
   first=$(( FIRST + done_jobs ))
-  cmd=(jobsub_submit -G dune -N $n "${MAIL_OPTS[@]}" --disk=60GB --memory=3000MB --expected-lifetime=$LIFETIME --cpu=1
+  cmd=(jobsub_submit -G dune -N $n "${MAIL_OPTS[@]}" --disk=$DISK --memory=$MEMORY --expected-lifetime=$LIFETIME --cpu=1
        --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC,OFFSITE
        --tar_file_name=dropbox://$TARBALL --tar_file_name=dropbox://$VENV_TARBALL --use-cvmfs-dropbox
        -l '+SingularityImage="/cvmfs/singularity.opensciencegrid.org/fermilab/fnal-wn-sl7:latest"'
