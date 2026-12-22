@@ -188,8 +188,11 @@ for ((k = 0; k < NDAGS; k++)); do
   if $DRY; then
     printf '%q ' "${cmd[@]}"; echo
   else
-    # filter the harmless OpenTelemetry tracing noise jobsub_lite prints
-    "${cmd[@]}" 2>&1 | grep -v -E "otel|opentelemetry|tracing|collector"
+    # Without JOBSUB_OUTPUT_URL jobsub skips its "web logs" sandbox: otherwise it gfal-copies every node's
+    # .cmd/.sh (2 files per job, one by one) to /dune/persistent/jobsub before submitting, which dCache
+    # throttles (HTTP 429) for big DAGs, and every job copies its stdout/err there too. Our logs are in
+    # stage3_logs/. Filter the harmless OpenTelemetry tracing noise jobsub_lite prints.
+    env -u JOBSUB_OUTPUT_URL "${cmd[@]}" 2>&1 | grep -v -E "otel|opentelemetry|tracing|collector|JOBSUB_OUTPUT_URL not defined"
     [ ${PIPESTATUS[0]} -eq 0 ] || { echo "jobsub_submit failed (DAG $dag); stopping. Rerun to submit the rest."; exit 1; }
   fi
 done

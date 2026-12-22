@@ -81,7 +81,7 @@ Outputs (under `OUT`, by default `/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_l
 
 - `pair_fdreco_h5/FHC.<seed>.ndfd_preco_pairs_fdreco.h5`: final file, the stage-1 content plus the SimChannels and `fd_reco`, `fd_reco_trim`.
 - `pair_fdsimchannels_h5/FHC.<seed>.ndfd_preco_pairs_fdsimchannels.h5`: 3A output. The jobs cannot delete it (DUNE job tokens have no `storage.modify` scope, so `ifdh rm` gets HTTP 403); delete it from the gpvm with `rm` once the final file exists.
-- `stage3_logs/FHC.<seed>.ndfd_preco_pairs.3a|3b.job.out|err`: job logs, also for failed jobs, but not for jobs killed by the batch system.
+- `stage3_logs/FHC.<seed>.ndfd_preco_pairs.3a|3b.job.out|err`: job logs, also for failed jobs, but not for jobs killed by the batch system. These are the only logs: the script submits without `JOBSUB_OUTPUT_URL`, so jobsub's web-log sandbox is not used. With it, jobsub copies two files per DAG node to `/dune/persistent/jobsub` one by one before submitting, and dCache throttles that (HTTP 429) for DAGs of thousands of nodes.
 
 ```bash
 bash bash/submit_stage3.sh -h                 # options
