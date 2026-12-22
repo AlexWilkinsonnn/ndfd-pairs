@@ -70,7 +70,12 @@ Run on a dunegpvm. For each stage-1 h5 file it runs a chain of two grid jobs, bo
 - every `lar` and `ifdh cp` checked;
 - logs saved for every job.
 
-The chains are grouped in HTCondor **DAGs**, 200 files per DAG by default. In a DAG, 3B of a file starts only when 3A of that file has succeeded. A failed 3A blocks only its own 3B, and the other files go on.
+The chains are grouped in HTCondor **DAGs**. In a DAG, 3B of a file starts only when 3A of that file has succeeded. A failed 3A blocks only its own 3B, and the other files go on.
+
+Two options control the submission:
+
+- **`-c`, files per DAG (default 30000, i.e. one DAG for the whole production).** Every DAG is a separate `jobsub_submit`. For every `dropbox://` tarball, every `jobsub_submit` decompresses it and re-compresses it to bzip2 before hashing it, and nothing is cached between calls (`/opt/jobsub_lite/lib/tarfiles.py`, `tarchmod`). That takes 69 s for the 275 MB stage-1 venv tarball. For the 2.9 GB of stage-3 tarballs it is an estimated 10–15 min per DAG. So keep DAGs big: 200-file DAGs would spend about 30 h just on this.
+- **`-x`, jobs queued at once per DAG (default 200; `0` = no limit).** DAGMan keeps at most this many jobs of the DAG idle or running and submits more as they finish. This is what limits how many jobs start together. In stage 1 the 200-job chunks did not: they were submitted back to back, and the held/failed fraction was highest when most jobs were starting together. Start low, check the failure rate in `stage3_logs/`, then raise it.
 
 Outputs (under `OUT`, by default `/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall`, next to the stage-1 `pair_allinfo_h5/`):
 
@@ -82,7 +87,8 @@ Outputs (under `OUT`, by default `/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_l
 bash bash/submit_stage3.sh -h                 # options
 bash bash/submit_stage3.sh -d -n 3            # dry run: write the DAG for 3 files, print the command
 bash bash/submit_stage3.sh -n 5 -o <test OUT> -i <folder with stage-1 h5>   # small test
-bash bash/submit_stage3.sh -x 100             # everything; at most 100 jobs per DAG in the queue
+bash bash/submit_stage3.sh                    # everything, one DAG, at most 200 jobs in the queue
+bash bash/submit_stage3.sh -x 1000            # same, at most 1000 jobs in the queue
 ```
 
 Rerunning the same command submits only what is missing:
@@ -98,3 +104,58 @@ Resources per job (`-A` for 3A, `-B` for 3B, as `lifetime,disk,memory`):
 - 3B: default `12h,30GB,6000MB`.
 
 These come from the README figures for ~300 events/file; the stage-1 files have about 130. Set them from the step timestamps in the logs of the first test.
+
+## Electron mode (`-E`)
+
+The stage-1 files also hold `fd_deps_electron`, the FD deposits with the lepton swapped to an electron. `bash bash/submit_stage3.sh -E ...` runs the steps `3a_electron`, `3b_electron` on them instead. The two modes are either/or: one submission runs one mode.
+
+| | muon mode (default) | electron mode (`-E`) |
+|---|---|---|
+| Steps | `3a`, `3b` | `3a_electron`, `3b_electron` |
+| 3A reads | `fd_deps` and `fd_deps_trim` | `fd_deps_electron` (no trim pass) |
+| 3A writes | `fd_simchannels`, `fd_simchannels_trim` | `fd_simchannels_electron` |
+| 3B writes | `fd_reco`, `fd_reco_trim` | `fd_reco_electron` |
+| 3A output | `pair_fdsimchannels_h5/<name>_fdsimchannels.h5` | `pair_fdsimchannels_electron_h5/<name>_fdsimchannels_electron.h5` |
+| Final output | `pair_fdreco_h5/<name>_fdreco.h5` | `pair_fdreco_electron_h5/<name>_fdreco_electron.h5` |
+| Logs | `stage3_logs/<name>.3a\|3b.job.*` | `stage3_logs/<name>.3a_electron\|3b_electron.job.*` |
+
+Every output is a copy of its input plus the new datasets, so all the stage-1 datasets are kept. The other mode can be run later on the final files, e.g. the muon mode after the electron one:
+
+```bash
+bash bash/submit_stage3.sh -E                                   # electron: pair_fdreco_electron_h5/
+bash bash/submit_stage3.sh -i $OUT/pair_fdreco_electron_h5      # muon on those files: pair_fdreco_h5/<name>_fdreco_electron_fdreco.h5, with both
+```
+
+Running the muon mode on the stage-1 files instead gives a separate file with the muon datasets only.
+
+Each job checks its input before running: the needed datasets must be there and the ones it would write must not, so a file is never processed twice in the same mode.
+
+### Code needed
+
+The dataset names were hardcoded in the modules. Electron mode needs these module parameters, whose defaults are the old names, so muon mode is unchanged:
+
+| Repo | Module | Parameter (default) |
+|---|---|---|
+| duneextrapolation | `LoadFDDepos` | `DeposDataset` (`fd_deps`) |
+| duneextrapolation | `AddFDSimChannels` | `SimChannelsGroup` (`fd_simchannels`) |
+| dunetpc | `LoadFDSimChannels` | `SimChannelsGroup` (`fd_simchannels`) |
+| dunetpc | `AddFDReco` | `RecoDataset` (`fd_reco`) |
+
+The job script sets them in the job fcls for the electron steps. It stops with an error if the module config fcl in the tarball doesn't define the parameter, meaning the tarball was built from code without them, instead of silently writing to the muon datasets.
+
+These changes are currently uncommitted in the local `AddEtrim` checkouts of the two submodules. To use them on the grid:
+
+1. Push them to `AddEtrim`, or to a fork.
+2. Pull them into both build areas on the gpvm.
+3. Rebuild with `build_dx.sh` and `build_tpc.sh`.
+4. Remake both tarballs.
+
+If you use a fork, point the submodule URLs at it.
+
+## Log size
+
+Electron drift prints a `SimDriftElectrons` warning for every deposit outside the TPCs: about 2 million lines per 3A job, 100–400 MB of logs. 3A runs it through a wrapper fcl, written by the job, that includes the original `ionandscint_elecdrift_dune10kt_1x2x6oldgeooldg4params.fcl` and keeps only the first 5 messages of that category:
+
+```
+services.message.destinations.STDOUT.categories.SimDriftElectrons.limit: 5
+```

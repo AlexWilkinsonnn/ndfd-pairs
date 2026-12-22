@@ -5,21 +5,27 @@
 #   3b  fd_detsim_reco/jobs/stage3_job.sh 3b OUT <3a output>  (dunetpc: detsim + reco)
 # and 3b starts only if 3a succeeded. Files are grouped CHUNK per DAG (one jobsub_submit per DAG);
 # chains are independent, so a failure blocks only that file's 3b.
+# Muon mode (default) uses fd_deps and also runs the trim pass (fd_deps_trim); electron mode (-E) runs
+# 3a_electron, 3b_electron on fd_deps_electron, without trim pass.
 #
-# Outputs, in OUT:
+# Outputs, in OUT (electron mode: <X>_electron instead of <X>, e.g. pair_fdreco_electron_h5/<name>_fdreco_electron.h5):
 #   pair_fdsimchannels_h5/<name>_fdsimchannels.h5   3a output, deleted by 3b when it succeeds
-#   pair_fdreco_h5/<name>_fdreco.h5                 final output
-#   stage3_logs/<name>.3a|3b.job.out|err             job logs (also for failed jobs)
+#   pair_fdreco_h5/<name>_fdreco.h5                 final output: the input file + SimChannels + reco
+#   stage3_logs/<name>.<step>.job.out|err           job logs (also for failed jobs)
+# The outputs keep all the input datasets, so the other mode can be run later with -i on the output folder.
 # Rerunning the same command submits only what is missing: files with a final output are skipped,
 # files with only a 3a output get 3b alone. Do not rerun while DAGs of an earlier submission are still
 # running (their files would be submitted twice): check with jobsub_q first.
 #
 # Usage: bash bash/submit_stage3.sh [options]
+#   -E        electron mode: 3a_electron, 3b_electron (needs builds with the electron-mode module parameters)
 #   -o OUT    output parent folder (default: the stage-1 production folder, see OUT below)
 #   -i DIR    input folder with the stage-1 h5 files (default: OUT/pair_allinfo_h5)
 #   -n N      submit at most N files (default: all)
-#   -c N      files per DAG (default 200)
-#   -x N      at most N jobs of each DAG in the queue at once (jobsub --maxConcurrent; default: no limit)
+#   -c N      files per DAG (default 30000: one DAG for a whole production). Every DAG is a separate
+#             jobsub_submit, and every jobsub_submit re-compresses both tarballs (~10-15 min), so keep DAGs big
+#   -x N      at most N jobs of each DAG in the queue (idle + running) at once (jobsub --maxConcurrent;
+#             default 200, 0 = no limit). This, not -c, limits how many jobs start together
 #   -A L,D,M  3a lifetime,disk,memory (default 4h,30GB,6000MB)
 #   -B L,D,M  3b lifetime,disk,memory (default 12h,30GB,6000MB)
 #   -m MODE   mail: never, error (default) or always
@@ -31,7 +37,8 @@
 #   bash bash/submit_stage3.sh -d -n 3                  # look at the DAG for 3 files
 #   bash bash/submit_stage3.sh -n 5 -o /pnfs/dune/scratch/users/lorenzog/stage3_test \
 #        -i /pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall/pair_allinfo_h5
-#   bash bash/submit_stage3.sh -x 100                   # everything, at most 100 jobs per DAG queued
+#   bash bash/submit_stage3.sh -x 1000                  # everything, at most 1000 jobs queued
+#   bash bash/submit_stage3.sh -E -x 1000               # the same, electron mode
 #
 
 REPO=/exp/dune/app/users/lorenzog/ndfd-pairs
@@ -44,15 +51,16 @@ INDIR=""
 TAR_DX=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/jobdata_duneextrapolation.tar.gz
 TAR_TPC=/exp/dune/data/users/lorenzog/ndfd-pairs-tarballs/jobdata_dunetpc.tar.gz
 DAGDIR=/exp/dune/data/users/lorenzog/stage3_dags/$(date +%Y%m%d_%H%M%S)
-NMAX=0; CHUNK=200; MAXCONC=""; RES_A=4h,30GB,6000MB; RES_B=12h,30GB,6000MB; DRY=false
+NMAX=0; CHUNK=30000; MAXCONC=200;RES_A=4h,30GB,6000MB; RES_B=12h,30GB,6000MB; DRY=false; SFX=""
 # not called MAIL: login shells set MAIL to the system mailbox path
 MAILMODE=error; EMAIL=lgiannes@uni-mainz.de
 
-while getopts "o:i:n:c:x:A:B:m:e:dh" o; do
+while getopts "Eo:i:n:c:x:A:B:m:e:dh" o; do
   case $o in
+    E) SFX=_electron ;;
     o) OUT=$OPTARG ;; i) INDIR=$OPTARG ;; n) NMAX=$OPTARG ;; c) CHUNK=$OPTARG ;; x) MAXCONC=$OPTARG ;;
     A) RES_A=$OPTARG ;; B) RES_B=$OPTARG ;; m) MAILMODE=$OPTARG ;; e) EMAIL=$OPTARG ;; d) DRY=true ;;
-    *) sed -n '2,35p' "$0"; exit 0 ;;
+    *) sed -n '2,43p' "$0"; exit 0 ;;
   esac
 done
 
@@ -67,11 +75,14 @@ command -v jobsub_submit >/dev/null || { echo "jobsub_submit not found (run on a
 case $OUT in /*) ;; *) echo "-o must be an absolute path"; exit 1 ;; esac
 OUT=${OUT%/}
 INDIR=${INDIR:-$OUT/pair_allinfo_h5}
-SC_DIR=$OUT/pair_fdsimchannels_h5
-RECO_DIR=$OUT/pair_fdreco_h5
+STEP_A=3a$SFX; STEP_B=3b$SFX
+SC_SFX=_fdsimchannels$SFX; RECO_SFX=_fdreco$SFX   # file name suffixes of the 3a and final outputs
+SC_DIR=$OUT/pair_fdsimchannels${SFX}_h5
+RECO_DIR=$OUT/pair_fdreco${SFX}_h5
 LOG_DIR=$OUT/stage3_logs
 [[ "$NMAX" =~ ^[0-9]+$ ]] && [[ "$CHUNK" =~ ^[1-9][0-9]*$ ]] || { echo "-n and -c must be integers"; exit 1; }
-[ -z "$MAXCONC" ] || [[ "$MAXCONC" =~ ^[1-9][0-9]*$ ]] || { echo "-x must be a positive integer"; exit 1; }
+[[ "$MAXCONC" =~ ^[0-9]+$ ]] || { echo "-x must be an integer (0 = no limit)"; exit 1; }
+[ "$MAXCONC" -eq 0 ] && MAXCONC=""
 
 # resources L,D,M -> jobsub options for one DAG node
 node_opts() {
@@ -99,8 +110,8 @@ for f in "$JOB" "$TAR_DX" "$TAR_TPC"; do [ -f "$f" ] || { echo "Missing: $f"; ex
 
 # What is already done: final outputs and 3a outputs, by name (FHC.<seed>.ndfd_preco_pairs)
 declare -A HAVE_RECO HAVE_SC
-while read -r f; do [ -n "$f" ] && HAVE_RECO[${f%_fdreco.h5}]=1; done < <(ls "$RECO_DIR" 2>/dev/null | grep '_fdreco\.h5$')
-while read -r f; do [ -n "$f" ] && HAVE_SC[${f%_fdsimchannels.h5}]=1; done < <(ls "$SC_DIR" 2>/dev/null | grep '_fdsimchannels\.h5$')
+while read -r f; do [ -n "$f" ] && HAVE_RECO[${f%$RECO_SFX.h5}]=1; done < <(ls "$RECO_DIR" 2>/dev/null | grep "$RECO_SFX\.h5$")
+while read -r f; do [ -n "$f" ] && HAVE_SC[${f%$SC_SFX.h5}]=1; done < <(ls "$SC_DIR" 2>/dev/null | grep "$SC_SFX\.h5$")
 
 # To do: "a <name>" = 3a then 3b, "b <name>" = 3b only
 TODO=(); n_in=0; n_done=0; n_b=0
@@ -115,16 +126,17 @@ done < <(ls "$INDIR" | grep '\.h5$' | sort -V)
 NTODO=${#TODO[@]}
 NDAGS=$(( (NTODO + CHUNK - 1) / CHUNK ))
 
+echo "Mode           : $([ -n "$SFX" ] && echo "electron ($STEP_A, $STEP_B: fd_deps_electron, no trim)" || echo "muon ($STEP_A, $STEP_B: fd_deps + trim)")"
 echo "Job script     : $JOB"
 echo "Tarballs       : $TAR_DX  (3a)"
 echo "                 $TAR_TPC  (3b)"
 echo "Input          : $INDIR  ($n_in h5 files, $n_done already done)"
-echo "To submit      : $NTODO files ($((NTODO - n_b)) 3a+3b, $n_b 3b only) in $NDAGS DAG(s) of up to $CHUNK"
-echo "Resources      : 3a $OPTS_A"
-echo "                 3b $OPTS_B"
+echo "To submit      : $NTODO files ($((NTODO - n_b)) $STEP_A+$STEP_B, $n_b $STEP_B only) in $NDAGS DAG(s) of up to $CHUNK"
+echo "Resources      : $STEP_A $OPTS_A"
+echo "                 $STEP_B $OPTS_B"
 echo "Max queued/DAG : ${MAXCONC:-no limit}"
 echo "Email          : $MAILMODE -> ${EMAIL:-$USER@fnal.gov}"
-echo "Outputs        : $RECO_DIR/<name>_fdreco.h5"
+echo "Outputs        : $RECO_DIR/<name>$RECO_SFX.h5"
 echo "DAG files      : $DAGDIR/"
 [ "$NTODO" -gt 0 ] || { echo "Nothing to submit."; exit 0; }
 
@@ -148,11 +160,11 @@ write_dag() {
       read -r kind name <<< "${TODO[$i]}"
       if [ "$kind" = a ]; then
         echo "<serial>"
-        echo "jobsub $OPTS_A file://$JOB 3a $OUT $INDIR/$name.h5"
-        echo "jobsub $OPTS_B file://$JOB 3b $OUT $SC_DIR/${name}_fdsimchannels.h5"
+        echo "jobsub $OPTS_A file://$JOB $STEP_A $OUT $INDIR/$name.h5"
+        echo "jobsub $OPTS_B file://$JOB $STEP_B $OUT $SC_DIR/${name}$SC_SFX.h5"
         echo "</serial>"
       else
-        echo "jobsub $OPTS_B file://$JOB 3b $OUT $SC_DIR/${name}_fdsimchannels.h5"
+        echo "jobsub $OPTS_B file://$JOB $STEP_B $OUT $SC_DIR/${name}$SC_SFX.h5"
       fi
     done
     echo "</parallel>"
@@ -186,8 +198,8 @@ echo
 if $DRY; then
   echo "Dry run: nothing submitted. DAG files are in $DAGDIR (e.g. less $DAGDIR/dag_000.xml)"
 else
-  echo "Submitted $NTODO file(s) in $NDAGS DAG(s). Final outputs: $RECO_DIR/<name>_fdreco.h5"
-  echo "Job logs (also for failed jobs): $LOG_DIR/<name>.3a|3b.job.out / .job.err"
+  echo "Submitted $NTODO file(s) in $NDAGS DAG(s). Final outputs: $RECO_DIR/<name>$RECO_SFX.h5"
+  echo "Job logs (also for failed jobs): $LOG_DIR/<name>.$STEP_A|$STEP_B.job.out / .job.err"
   echo "Monitor: jobsub_q -G dune --user $USER   (each DAG shows as a dagman job plus its nodes)"
   echo "Rerun the same command later to resubmit only the files without a final output."
 fi
