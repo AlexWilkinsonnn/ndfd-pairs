@@ -4,8 +4,8 @@
   branch = lepton_swap
 [submodule "fd_detsim_reco/duneextrapolation"]
 	path = fd_detsim_reco/duneextrapolation
-  url = git@github.com:AlexWilkinsonnn/duneextrapolation.git
-  branch = ndfd_pairs
+	url = git@github.com:lgiannes/duneextrapolation.git
+	branch = lepton_swap
 [submodule "nd_detsim/larnd-sim"]
 	path = nd_detsim/larnd-sim
   url = git@github.com:AlexWilkinsonnn/larnd-sim.git
@@ -16,5 +16,5 @@
   branch = ndfd_pairs
 [submodule "fd_detsim_reco/dunetpc"]
 	path = fd_detsim_reco/dunetpc
-	url = git@github.com:AlexWilkinsonnn/dunetpc.git
-  branch = main
+	url = git@github.com:lgiannes/dunetpc.git
+	branch = AddEtrim
