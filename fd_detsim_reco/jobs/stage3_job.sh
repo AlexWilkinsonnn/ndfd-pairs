@@ -100,7 +100,7 @@ trap save_logs EXIT
 # run CMD...: print a timestamp and the command, run it, exit 1 if it fails
 run() {
   echo; echo "[$(date '+%F %T')] $*"
-  "$@" || { echo "[$(date '+%F %T')] FAILED (exit $?): $*"; exit 1; }
+  "$@" || { local rc=$?; echo "[$(date '+%F %T')] FAILED (exit $rc): $*"; exit 1; }
 }
 
 echo "Stage $STEP for $NAME on $(hostname) at ${GLIDEIN_Site}. GLIDEIN_DUNESite = ${GLIDEIN_DUNESite}. At ${PWD}"
@@ -165,10 +165,23 @@ if [ "$PART" = 3a ]; then
     set_fcl_par run_LoadFDDepos_oldgeo.fcl producers.largeant DeposDataset $DEPS LoadFDDeposConfig.fcl
     set_fcl_par run_AddFDSimChannels_oldgeo.fcl analyzers.addsc SimChannelsGroup $SC_GROUP AddFDSimChannelsConfig.fcl
   fi
-  # electron drift, with the SimDriftElectrons warnings (one per step outside a cryostat or TPC) limited
+  # electron drift, with the SimDriftElectrons warnings (one per step outside a cryostat or TPC) limited.
+  # The included fcl sets no services.message (art then uses its built-in cout logger), so the whole
+  # message config is defined here: a partial one replaces art's default and fails ("No 'type' specified").
   cat > elecdrift.fcl <<EOF
 #include "ionandscint_elecdrift_dune10kt_1x2x6oldgeooldg4params.fcl"
-services.message.destinations.STDOUT.categories.SimDriftElectrons.limit: 5
+services.message: {
+  destinations: {
+    STDOUT: {
+      type: "cout"
+      threshold: "INFO"
+      categories: {
+        default: { limit: -1 }
+        SimDriftElectrons: { limit: 5 }
+      }
+    }
+  }
+}
 EOF
 
   # trim pass (fd_deps_trim, same in both modes): skipped if the other mode already wrote its output
