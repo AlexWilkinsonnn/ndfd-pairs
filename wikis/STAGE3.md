@@ -107,14 +107,14 @@ These come from the README figures for ~300 events/file; the stage-1 files have 
 
 ## Electron mode (`-E`)
 
-The stage-1 files also hold `fd_deps_electron`, the FD deposits with the lepton swapped to an electron. `bash bash/submit_stage3.sh -E ...` runs the steps `3a_electron`, `3b_electron` on them instead. The two modes are either/or: one submission runs one mode.
+The stage-1 files also hold `fd_deps_electron`, the FD deposits with the lepton swapped to an electron. `bash bash/submit_stage3.sh -E ...` runs the steps `3a_electron`, `3b_electron`: the untrimmed pass uses them instead of `fd_deps`, and the trim pass is unchanged. It still uses the muon `fd_deps_trim`, because stage 1 has no trimmed electron deposits. The two modes are either/or: one submission runs one mode.
 
 | | muon mode (default) | electron mode (`-E`) |
 |---|---|---|
 | Steps | `3a`, `3b` | `3a_electron`, `3b_electron` |
-| 3A reads | `fd_deps` and `fd_deps_trim` | `fd_deps_electron` (no trim pass) |
-| 3A writes | `fd_simchannels`, `fd_simchannels_trim` | `fd_simchannels_electron` |
-| 3B writes | `fd_reco`, `fd_reco_trim` | `fd_reco_electron` |
+| 3A reads | `fd_deps` and `fd_deps_trim` | `fd_deps_electron` and `fd_deps_trim` |
+| 3A writes | `fd_simchannels`, `fd_simchannels_trim` | `fd_simchannels_electron`, `fd_simchannels_trim` |
+| 3B writes | `fd_reco`, `fd_reco_trim` | `fd_reco_electron`, `fd_reco_trim` |
 | 3A output | `pair_fdsimchannels_h5/<name>_fdsimchannels.h5` | `pair_fdsimchannels_electron_h5/<name>_fdsimchannels_electron.h5` |
 | Final output | `pair_fdreco_h5/<name>_fdreco.h5` | `pair_fdreco_electron_h5/<name>_fdreco_electron.h5` |
 | Logs | `stage3_logs/<name>.3a\|3b.job.*` | `stage3_logs/<name>.3a_electron\|3b_electron.job.*` |
@@ -127,6 +127,8 @@ bash bash/submit_stage3.sh -i $OUT/pair_fdreco_electron_h5      # muon on those 
 ```
 
 Running the muon mode on the stage-1 files instead gives a separate file with the muon datasets only.
+
+The trim pass writes the same datasets in both modes. If the file already has its output from the other mode, the job skips it (3A: `fd_simchannels_trim` present; 3B: `fd_reco_trim` present), so the trimmed reco is done only once.
 
 Each job checks its input before running: the needed datasets must be there and the ones it would write must not, so a file is never processed twice in the same mode.
 
@@ -143,14 +145,13 @@ The dataset names were hardcoded in the modules. Electron mode needs these modul
 
 The job script sets them in the job fcls for the electron steps. It stops with an error if the module config fcl in the tarball doesn't define the parameter, meaning the tarball was built from code without them, instead of silently writing to the muon datasets.
 
-These changes are currently uncommitted in the local `AddEtrim` checkouts of the two submodules. To use them on the grid:
+The changes are in the forks `lgiannes/duneextrapolation` (branch `lepton_swap`, `33130f8`) and `lgiannes/dunetpc` (branch `AddEtrim`, `b256a32`). The gpvm build areas are on these commits, and the tarballs of Dec 22 2026 are built from them.
 
-1. Push them to `AddEtrim`, or to a fork.
-2. Pull them into both build areas on the gpvm.
-3. Rebuild with `build_dx.sh` and `build_tpc.sh`.
-4. Remake both tarballs.
+After a code change, rebuild in place:
 
-If you use a fork, point the submodule URLs at it.
+1. Pull in `larsoft_area_duneextrapolation/srcs/duneextrapolation` (remote `fork`) and `larsoft_area_dunetpc/srcs/dunetpc` (remote `origin`).
+2. Inside the SL7 container, from `fd_detsim_reco/`, run `bash rebuild_electron_inner.sh dx`, then `... tpc`. This runs `mrbsetenv`, then (dunetpc) swaps to cmake v3_12_1, then `mrb i`.
+3. Remake the tarballs with the README `tar` commands.
 
 ## Log size
 

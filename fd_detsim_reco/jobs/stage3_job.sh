@@ -13,14 +13,17 @@
 #
 #   stage3_job.sh 3a_electron OUT INPUT_H5
 #   stage3_job.sh 3b_electron OUT FDSIMCHANNELS_ELECTRON_H5
-#     the same for the lepton-swapped deposits, without the trim pass:
-#     fd_deps_electron -> fd_simchannels_electron -> OUT/pair_fdsimchannels_electron_h5/<name>_fdsimchannels_electron.h5
-#     fd_simchannels_electron -> fd_reco_electron  -> OUT/pair_fdreco_electron_h5/<name>_fdreco_electron.h5
+#     the same, with the untrimmed pass on the lepton-swapped deposits; the trim pass is unchanged
+#     (the muon fd_deps_trim):
+#     fd_deps_electron, fd_deps_trim -> fd_simchannels_electron, fd_simchannels_trim
+#       -> OUT/pair_fdsimchannels_electron_h5/<name>_fdsimchannels_electron.h5
+#     -> fd_reco_electron, fd_reco_trim -> OUT/pair_fdreco_electron_h5/<name>_fdreco_electron.h5
 #     Needs duneextrapolation and dunetpc builds whose modules have the DeposDataset, SimChannelsGroup and
 #     RecoDataset parameters (checked at run time).
 #
 # Every output is a copy of its input plus the new datasets: the stage-1 content (fd_deps, fd_deps_trim,
-# fd_deps_electron, ...) is always kept, so the other mode can be run later on an output file.
+# fd_deps_electron, ...) is always kept, so the other mode can be run later on an output file. The trim
+# pass writes the same datasets in both modes: a job skips it if its output is already in the file.
 #
 # Tarballs (jobsub_submit --tar_file_name order): $INPUT_TAR_DIR_LOCAL = duneextrapolation area,
 # $INPUT_TAR_DIR_LOCAL_1 = dunetpc area (see fd_detsim_reco/build_dx.sh, build_tpc.sh).
@@ -42,8 +45,8 @@ INPUT=$3
 
 usage="usage: $0 3a|3b|3a_electron|3b_electron OUT INPUT_H5"
 case $STEP in
-  3a|3b)                   SFX="" ;;          # muon: the original deposits, with the trim pass
-  3a_electron|3b_electron) SFX=_electron ;;   # electron: the lepton-swapped deposits, no trim pass
+  3a|3b)                   SFX="" ;;          # muon: the original deposits
+  3a_electron|3b_electron) SFX=_electron ;;   # electron: the lepton-swapped deposits (trim pass still muon)
   *) echo "$usage"; exit 2 ;;
 esac
 [ -n "$OUT" ] && [ -n "$INPUT" ] || { echo "$usage"; exit 2; }
@@ -156,34 +159,38 @@ if [ "$PART" = 3a ]; then
   cp $TAR/srcs/duneextrapolation/duneextrapolation/NDFDPairs/run_fcls/*.fcl .
   set_fcl_h5 run_LoadFDDepos_oldgeo.fcl producers.largeant
   set_fcl_h5 run_AddFDSimChannels_oldgeo.fcl analyzers.addsc
+  set_fcl_h5 run_LoadFDDeposTrim_oldgeo.fcl producers.largeant
+  set_fcl_h5 run_AddFDSimChannelsTrim_oldgeo.fcl analyzers.addsc
+  if [ -n "$SFX" ]; then   # untrimmed pass on the electron deposits
+    set_fcl_par run_LoadFDDepos_oldgeo.fcl producers.largeant DeposDataset $DEPS LoadFDDeposConfig.fcl
+    set_fcl_par run_AddFDSimChannels_oldgeo.fcl analyzers.addsc SimChannelsGroup $SC_GROUP AddFDSimChannelsConfig.fcl
+  fi
   # electron drift, with the SimDriftElectrons warnings (one per step outside a cryostat or TPC) limited
   cat > elecdrift.fcl <<EOF
 #include "ionandscint_elecdrift_dune10kt_1x2x6oldgeooldg4params.fcl"
 services.message.destinations.STDOUT.categories.SimDriftElectrons.limit: 5
 EOF
 
-  if [ -z "$SFX" ]; then
-    set_fcl_h5 run_LoadFDDeposTrim_oldgeo.fcl producers.largeant
-    set_fcl_h5 run_AddFDSimChannelsTrim_oldgeo.fcl analyzers.addsc
-    check_h5 "fd_vertices fd_deps fd_deps_trim" "fd_simchannels fd_simchannels_trim"
+  # trim pass (fd_deps_trim, same in both modes): skipped if the other mode already wrote its output
+  if h5_has fd_simchannels_trim; then
+    TRIM=false; echo "fd_simchannels_trim already in $input_name: trim pass skipped"
+    check_h5 "fd_vertices $DEPS" "$SC_GROUP"
+  else
+    TRIM=true
+    check_h5 "fd_vertices $DEPS fd_deps_trim" "$SC_GROUP"
+  fi
 
-    # FD SimChannels, then the same for the trimmed deposits
-    run lar -c ./run_LoadFDDepos_oldgeo.fcl -n $num_events
-    run lar -c ./elecdrift.fcl -s LoadedFDDeps.root -n -1
+  # FD SimChannels ($DEPS), then the same for the trimmed deposits
+  run lar -c ./run_LoadFDDepos_oldgeo.fcl -n $num_events
+  run lar -c ./elecdrift.fcl -s LoadedFDDeps.root -n -1
+  if $TRIM; then
     run lar -c ./run_LoadFDDeposTrim_oldgeo.fcl -n $num_events
     run lar -c ./elecdrift.fcl -s LoadedFDDepsTrim.root -n -1
-    # write them into the h5
-    run lar -c ./run_AddFDSimChannels_oldgeo.fcl -s LoadedFDDeps_g4.root -n -1
+  fi
+  # write them into the h5
+  run lar -c ./run_AddFDSimChannels_oldgeo.fcl -s LoadedFDDeps_g4.root -n -1
+  if $TRIM; then
     run lar -c ./run_AddFDSimChannelsTrim_oldgeo.fcl -s LoadedFDDepsTrim_g4.root -n -1
-  else
-    set_fcl_par run_LoadFDDepos_oldgeo.fcl producers.largeant DeposDataset $DEPS LoadFDDeposConfig.fcl
-    set_fcl_par run_AddFDSimChannels_oldgeo.fcl analyzers.addsc SimChannelsGroup $SC_GROUP AddFDSimChannelsConfig.fcl
-    check_h5 "fd_vertices $DEPS" "$SC_GROUP"
-
-    # FD SimChannels of the electron deposits (no trim pass)
-    run lar -c ./run_LoadFDDepos_oldgeo.fcl -n $num_events
-    run lar -c ./elecdrift.fcl -s LoadedFDDeps.root -n -1
-    run lar -c ./run_AddFDSimChannels_oldgeo.fcl -s LoadedFDDeps_g4.root -n -1
   fi
 
   ls -lrth
@@ -211,39 +218,41 @@ else
   cp $TAR/srcs/dunetpc/dune/NDFDPairs/run_fcls/*.fcl .
   set_fcl_h5 run_LoadFDSimChannels.fcl producers.largeant
   set_fcl_h5 run_AddFDReco.fcl analyzers.addreco
+  set_fcl_h5 run_LoadFDSimChannelsTrim.fcl producers.largeant
+  set_fcl_h5 run_AddFDRecoTrim.fcl analyzers.addreco
+  if [ -n "$SFX" ]; then   # untrimmed pass on the electron SimChannels
+    set_fcl_par run_LoadFDSimChannels.fcl producers.largeant SimChannelsGroup $SC_GROUP LoadFDSimChannelsConfig.fcl
+    set_fcl_par run_AddFDReco.fcl analyzers.addreco RecoDataset $RECO AddFDRecoConfig.fcl
+  fi
 
   # CVN needs libraries (e.g. libgtk-3.so) that are on the dunegpvms but not on the grid: they are in
   # the tarball's lib64 (appended, so used only for libraries not found elsewhere)
   export LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${TAR}/lib64
 
-  if [ -z "$SFX" ]; then
-    set_fcl_h5 run_LoadFDSimChannelsTrim.fcl producers.largeant
-    set_fcl_h5 run_AddFDRecoTrim.fcl analyzers.addreco
-    check_h5 "fd_simchannels fd_simchannels_trim" "fd_reco fd_reco_trim"
+  # trim pass (fd_simchannels_trim, same in both modes): skipped if the other mode already wrote its output
+  if h5_has fd_reco_trim; then
+    TRIM=false; echo "fd_reco_trim already in $input_name: trim pass skipped"
+    check_h5 "$SC_GROUP" "$RECO"
+  else
+    TRIM=true
+    check_h5 "$SC_GROUP fd_simchannels_trim" "$RECO"
+  fi
 
-    # FD reco from SimChannels, then the same for the trimmed events
-    run lar -c ./run_LoadFDSimChannels.fcl -n $num_events
-    run lar -c standard_detsim_dune10kt_nooptdetsim_1x2x6.fcl -s LoadedFDSimChannels.root -n -1
-    run lar -c standard_reco_dune10kt_nu_1x2x6.fcl -s LoadedFDSimChannels_detsimnoopt.root -n -1
-    run lar -c select_ana_dune10kt_nu.fcl -s LoadedFDSimChannels_detsimnoopt_reco.root -n -1
+  # FD reco from SimChannels ($SC_GROUP), then the same for the trimmed events
+  run lar -c ./run_LoadFDSimChannels.fcl -n $num_events
+  run lar -c standard_detsim_dune10kt_nooptdetsim_1x2x6.fcl -s LoadedFDSimChannels.root -n -1
+  run lar -c standard_reco_dune10kt_nu_1x2x6.fcl -s LoadedFDSimChannels_detsimnoopt.root -n -1
+  run lar -c select_ana_dune10kt_nu.fcl -s LoadedFDSimChannels_detsimnoopt_reco.root -n -1
+  if $TRIM; then
     run lar -c ./run_LoadFDSimChannelsTrim.fcl -n $num_events
     run lar -c standard_detsim_dune10kt_nooptdetsim_1x2x6.fcl -s LoadedFDSimChannelsTrim.root -n -1
     run lar -c standard_reco_dune10kt_nu_1x2x6.fcl -s LoadedFDSimChannelsTrim_detsimnoopt.root -n -1
     run lar -c select_ana_dune10kt_nu.fcl -s LoadedFDSimChannelsTrim_detsimnoopt_reco.root -n -1
-    # write the reco into the h5
-    run lar -c ./run_AddFDReco.fcl -s LoadedFDSimChannels_detsimnoopt_reco_*_merged.root -n -1
+  fi
+  # write the reco into the h5
+  run lar -c ./run_AddFDReco.fcl -s LoadedFDSimChannels_detsimnoopt_reco_*_merged.root -n -1
+  if $TRIM; then
     run lar -c ./run_AddFDRecoTrim.fcl -s *LoadedFDSimChannelsTrim_detsimnoopt_reco_*_merged.root -n -1
-  else
-    set_fcl_par run_LoadFDSimChannels.fcl producers.largeant SimChannelsGroup $SC_GROUP LoadFDSimChannelsConfig.fcl
-    set_fcl_par run_AddFDReco.fcl analyzers.addreco RecoDataset $RECO AddFDRecoConfig.fcl
-    check_h5 "$SC_GROUP" "$RECO"
-
-    # FD reco from the electron SimChannels (no trim pass)
-    run lar -c ./run_LoadFDSimChannels.fcl -n $num_events
-    run lar -c standard_detsim_dune10kt_nooptdetsim_1x2x6.fcl -s LoadedFDSimChannels.root -n -1
-    run lar -c standard_reco_dune10kt_nu_1x2x6.fcl -s LoadedFDSimChannels_detsimnoopt.root -n -1
-    run lar -c select_ana_dune10kt_nu.fcl -s LoadedFDSimChannels_detsimnoopt_reco.root -n -1
-    run lar -c ./run_AddFDReco.fcl -s LoadedFDSimChannels_detsimnoopt_reco_*_merged.root -n -1
   fi
 
   ls -lrth

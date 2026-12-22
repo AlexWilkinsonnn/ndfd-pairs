@@ -5,8 +5,8 @@
 #   3b  fd_detsim_reco/jobs/stage3_job.sh 3b OUT <3a output>  (dunetpc: detsim + reco)
 # and 3b starts only if 3a succeeded. Files are grouped CHUNK per DAG (one jobsub_submit per DAG);
 # chains are independent, so a failure blocks only that file's 3b.
-# Muon mode (default) uses fd_deps and also runs the trim pass (fd_deps_trim); electron mode (-E) runs
-# 3a_electron, 3b_electron on fd_deps_electron, without trim pass.
+# Both modes also run the trim pass on the muon fd_deps_trim. Muon mode (default) runs the untrimmed pass
+# on fd_deps; electron mode (-E) runs 3a_electron, 3b_electron, with the untrimmed pass on fd_deps_electron.
 #
 # Outputs, in OUT (electron mode: <X>_electron instead of <X>, e.g. pair_fdreco_electron_h5/<name>_fdreco_electron.h5):
 #   pair_fdsimchannels_h5/<name>_fdsimchannels.h5   3a output, deleted by 3b when it succeeds
@@ -126,7 +126,7 @@ done < <(ls "$INDIR" | grep '\.h5$' | sort -V)
 NTODO=${#TODO[@]}
 NDAGS=$(( (NTODO + CHUNK - 1) / CHUNK ))
 
-echo "Mode           : $([ -n "$SFX" ] && echo "electron ($STEP_A, $STEP_B: fd_deps_electron, no trim)" || echo "muon ($STEP_A, $STEP_B: fd_deps + trim)")"
+echo "Mode           : $([ -n "$SFX" ] && echo "electron ($STEP_A, $STEP_B: fd_deps_electron + muon trim)" || echo "muon ($STEP_A, $STEP_B: fd_deps + muon trim)")"
 echo "Job script     : $JOB"
 echo "Tarballs       : $TAR_DX  (3a)"
 echo "                 $TAR_TPC  (3b)"
