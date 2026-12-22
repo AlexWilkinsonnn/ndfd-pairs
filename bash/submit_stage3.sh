@@ -23,7 +23,7 @@
 #   -i DIR    input folder with the stage-1 h5 files (default: OUT/pair_allinfo_h5)
 #   -n N      submit at most N files (default: all)
 #   -c N      files per DAG (default 30000: one DAG for a whole production). Every DAG is a separate
-#             jobsub_submit, and every jobsub_submit re-compresses both tarballs (~10-15 min), so keep DAGs big
+#             jobsub_submit, and every jobsub_submit re-compresses both tarballs (~20 min), so keep DAGs big
 #   -x N      at most N jobs of each DAG in the queue (idle + running) at once (jobsub --maxConcurrent;
 #             default 200, 0 = no limit). This, not -c, limits how many jobs start together
 #   -A L,D,M  3a lifetime,disk,memory (default 4h,30GB,6000MB)
