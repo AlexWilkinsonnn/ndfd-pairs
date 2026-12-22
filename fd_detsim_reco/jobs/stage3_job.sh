@@ -9,7 +9,7 @@
 #
 #   stage3_job.sh 3b OUT FDSIMCHANNELS_H5
 #     dunetpc AddEtrim (v07_06_02): SimChannels -> TDR-era FD detsim + reco (+ trimmed) -> fd_reco,
-#     fd_reco_trim -> OUT/pair_fdreco_h5/<name>_fdreco.h5; then FDSIMCHANNELS_H5 is deleted
+#     fd_reco_trim -> OUT/pair_fdreco_h5/<name>_fdreco.h5 (FDSIMCHANNELS_H5 is left in place)
 #
 #   stage3_job.sh 3a_electron OUT INPUT_H5
 #   stage3_job.sh 3b_electron OUT FDSIMCHANNELS_ELECTRON_H5
@@ -257,8 +257,7 @@ else
 
   ls -lrth
   run ifdh cp $input_name ${RECO_OUTPUT}/${NAME}_fdreco${SFX}.h5
-  # the 3a intermediate is no longer needed (submit_stage3.sh resubmits 3a+3b if the final file is missing)
-  ifdh rm $INPUT || echo "WARNING: could not delete $INPUT"
+  # the 3a intermediate is not deleted here: job tokens have no storage.modify scope (ifdh rm gets HTTP 403)
 fi
 
 echo "[$(date '+%F %T')] Stage $STEP done for $NAME"

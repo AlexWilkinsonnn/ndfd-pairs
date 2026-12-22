@@ -9,7 +9,7 @@
 # on fd_deps; electron mode (-E) runs 3a_electron, 3b_electron, with the untrimmed pass on fd_deps_electron.
 #
 # Outputs, in OUT (electron mode: <X>_electron instead of <X>, e.g. pair_fdreco_electron_h5/<name>_fdreco_electron.h5):
-#   pair_fdsimchannels_h5/<name>_fdsimchannels.h5   3a output, deleted by 3b when it succeeds
+#   pair_fdsimchannels_h5/<name>_fdsimchannels.h5   3a output, not deleted by the jobs (no permission)
 #   pair_fdreco_h5/<name>_fdreco.h5                 final output: the input file + SimChannels + reco
 #   stage3_logs/<name>.<step>.job.out|err           job logs (also for failed jobs)
 # The outputs keep all the input datasets, so the other mode can be run later with -i on the output folder.

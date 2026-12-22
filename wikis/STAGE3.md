@@ -80,7 +80,7 @@ Two options control the submission:
 Outputs (under `OUT`, by default `/pnfs/dune/scratch/users/lorenzog/ndfd_pairs_lepswap_saveall`, next to the stage-1 `pair_allinfo_h5/`):
 
 - `pair_fdreco_h5/FHC.<seed>.ndfd_preco_pairs_fdreco.h5`: final file, the stage-1 content plus the SimChannels and `fd_reco`, `fd_reco_trim`.
-- `pair_fdsimchannels_h5/FHC.<seed>.ndfd_preco_pairs_fdsimchannels.h5`: 3A output. 3B deletes it when it succeeds.
+- `pair_fdsimchannels_h5/FHC.<seed>.ndfd_preco_pairs_fdsimchannels.h5`: 3A output. The jobs cannot delete it (DUNE job tokens have no `storage.modify` scope, so `ifdh rm` gets HTTP 403); delete it from the gpvm with `rm` once the final file exists.
 - `stage3_logs/FHC.<seed>.ndfd_preco_pairs.3a|3b.job.out|err`: job logs, also for failed jobs, but not for jobs killed by the batch system.
 
 ```bash
