@@ -150,8 +150,15 @@ The changes are in the forks `lgiannes/duneextrapolation` (branch `lepton_swap`,
 After a code change, rebuild in place:
 
 1. Pull in `larsoft_area_duneextrapolation/srcs/duneextrapolation` (remote `fork`) and `larsoft_area_dunetpc/srcs/dunetpc` (remote `origin`).
-2. Inside the SL7 container, from `fd_detsim_reco/`, run `bash rebuild_electron_inner.sh dx`, then `... tpc`. This runs `mrbsetenv`, then (dunetpc) swaps to cmake v3_12_1, then `mrb i`.
-3. Remake the tarballs with the README `tar` commands.
+2. Inside the SL7 container, from `fd_detsim_reco/`, run `bash rebuild.sh dx` and/or `bash rebuild.sh tpc`:
+   ```bash
+   apptainer exec -B /cvmfs,/exp,/nashome,/pnfs,/opt \
+     /cvmfs/singularity.opensciencegrid.org/fermilab/fnal-dev-sl7:latest bash rebuild.sh tpc
+   ```
+   - It runs `mrbsetenv`, then `mrb i`, which recompiles only the changed files (about 2 min each).
+   - For dunetpc it switches to cmake v3_12_1 in between, as `build_tpc.sh` does.
+   - `build_dx.sh` and `build_tpc.sh` are only for creating the areas from scratch.
+3. Remake the tarball of each rebuilt area with the README `tar` commands.
 
 ## Log size
 
