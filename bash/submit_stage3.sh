@@ -23,7 +23,7 @@
 #   -i DIR    input folder with the stage-1 h5 files (default: OUT/pair_allinfo_h5)
 #   -n N      submit at most N files (default: all)
 #   -c N      files per DAG (default 30000: one DAG for a whole production). Every DAG is a separate
-#             jobsub_submit, and every jobsub_submit re-compresses both tarballs (~20 min), so keep DAGs big
+#             jobsub_submit (fast once the tarball hashes are saved, see rcds_hash below)
 #   -x N      at most N jobs of each DAG in the queue (idle + running) at once (jobsub --maxConcurrent;
 #             default 200, 0 = no limit). This, not -c, limits how many jobs start together
 #   -A L,D,M  3a lifetime,disk,memory (default 4h,30GB,6000MB)
@@ -148,6 +148,47 @@ if ! $DRY; then
 fi
 mkdir -p "$DAGDIR" || exit 1
 
+# Tarballs. With --tar_file_name=dropbox://T jobsub_submit re-compresses T (bzip2 on one core, ~20 min for
+# both tarballs) only to compute its sha256, finds it already published on RCDS (CVMFS, at
+# /cvmfs/fifeuserN.opensciencegrid.org/sw/dune/<sha256>) and uploads nothing. A /cvmfs path given instead
+# is used as it is, with the same INPUT_TAR_DIR_LOCAL(_1) in the job. So the hash is computed once per
+# tarball build, with jobsub's own code (same bytes, same hash), and saved in T.rcds with T's size and
+# mtime. While those match and the directory exists, the jobs get the /cvmfs path; otherwise dropbox://
+# (which publishes the tarball if needed). RCDS deletes tarballs unused for a while: then dropbox:// again.
+# rcds_hash T: (re)compute T.rcds ("size mtime sha256") if T changed since
+rcds_hash() {
+  local tar=$1 stamp h
+  stamp=$(stat -c '%s %Y' "$tar")
+  [ "$(cut -d' ' -f1,2 "$tar.rcds" 2>/dev/null)" = "$stamp" ] && return 0
+  echo "Computing the RCDS hash of $tar (once per tarball build, ~10-20 min)"
+  # tarchmod writes the .tbz2 into the current folder
+  h=$(cd "$DAGDIR" && /usr/bin/python3 -I - "$tar" 2>/dev/null <<'PY' | tail -n 1
+import os, sys
+sys.path.insert(0, "/opt/jobsub_lite/lib")
+from tarfiles import tarchmod, checksum_file  # what jobsub_submit does to a dropbox:// tarball
+t = tarchmod(sys.argv[1])
+print(checksum_file(t))
+os.unlink(t)
+PY
+  )
+  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || { echo "WARNING: could not compute the RCDS hash of $tar: dropbox:// it is"; return 1; }
+  echo "$stamp $h" > "$tar.rcds"
+}
+# tar_arg T: the --tar_file_name value for T
+tar_arg() {
+  local tar=$1 s m h d
+  { read -r s m h < "$tar.rcds"; } 2>/dev/null
+  if [ -n "$h" ] && [ "$s $m" = "$(stat -c '%s %Y' "$tar")" ]; then
+    for d in /cvmfs/fifeuser{1,2,3,4}.opensciencegrid.org/sw/dune/$h; do
+      [ -d "$d" ] && { echo "$d"; return; }
+    done
+  fi
+  echo "dropbox://$tar"
+}
+if ! $DRY; then
+  rcds_hash "$TAR_DX" & rcds_hash "$TAR_TPC" & wait
+fi
+
 # DAG file (dagNabbit format, see /opt/jobsub_lite/lib/dagnabbit.py): a <parallel> block of independent
 # per-file chains, <serial> 3a -> 3b, or a lone 3b line when 3a is already done. The tarballs are given once
 # on the jobsub_submit command line and inherited by every node: on a node line they would be re-hashed
@@ -178,13 +219,17 @@ for ((k = 0; k < NDAGS; k++)); do
   first=$((k * CHUNK)); last=$((first + CHUNK)); [ $last -gt $NTODO ] && last=$NTODO
   dag=$DAGDIR/dag_$(printf %03d $k).xml
   write_dag "$dag" $first $last
+  # per DAG: after a dropbox:// submission the next DAGs can use the published path
+  tar_dx=$(tar_arg "$TAR_DX"); tar_tpc=$(tar_arg "$TAR_TPC")
   cmd=(jobsub_submit -G dune "${MAIL_OPTS[@]}" "${CONC_OPTS[@]}"
        --resource-provides=usage_model=DEDICATED,OPPORTUNISTIC,OFFSITE
-       --tar_file_name=dropbox://$TAR_DX --tar_file_name=dropbox://$TAR_TPC --use-cvmfs-dropbox
+       --tar_file_name=$tar_dx --tar_file_name=$tar_tpc --use-cvmfs-dropbox
        -l '+SingularityImage="/cvmfs/singularity.opensciencegrid.org/fermilab/fnal-wn-sl7:latest"'
        --append_condor_requirements="$REQS"
        --dag file://$dag)
   echo; echo ">>> DAG $((k + 1))/$NDAGS: files $((first + 1))-$last -> $dag"
+  echo "    tarballs: $tar_dx"
+  echo "              $tar_tpc"
   if $DRY; then
     printf '%q ' "${cmd[@]}"; echo
   else
